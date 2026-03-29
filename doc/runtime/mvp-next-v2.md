@@ -48,7 +48,7 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 - Observation: `find-ns` / `ns-resolve` 对 builtin tool/lens 的解析在长测试进程里不够鲁棒，统一改成 `requiring-resolve` 更符合 runtime restore 与 CLI 场景。
   Evidence:
-    [src/grass/runtime/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/dispatch.clj)、[src/grass/runtime/loader.clj](/Users/mike/projs/main/grass/src/grass/runtime/loader.clj) 和 [src/grass/perception/lens.clj](/Users/mike/projs/main/grass/src/grass/perception/lens.clj) 在切换为 `requiring-resolve` 后，builtin wrapper 调用、restore 后的 export rebuild、以及 heartbeat prompt 中的 lens 渲染都恢复稳定。
+    [src/grass/runtime/lifecycle/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/lifecycle/dispatch.clj)、[src/grass/runtime/loader.clj](/Users/mike/projs/main/grass/src/grass/runtime/loader.clj) 和 [src/grass/perception/lens.clj](/Users/mike/projs/main/grass/src/grass/perception/lens.clj) 在切换为 `requiring-resolve` 后，builtin wrapper 调用、restore 后的 export rebuild、以及 heartbeat prompt 中的 lens 渲染都恢复稳定。
 
 ## Decision Log
 

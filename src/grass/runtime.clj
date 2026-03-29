@@ -4,7 +4,8 @@
               [grass.control.notification :as notification]
               [grass.control.preset :as preset-control]
               [grass.runtime.builtin :as builtin]
-              [grass.runtime.dispatch :as dispatch]
+              [grass.runtime.lifecycle.dispatch :as dispatch]
+              [grass.runtime.lifecycle.hooks :as hooks]
               [grass.runtime.loader :as loader]
               [grass.runtime.manifest :as manifest]
               [grass.runtime.package-store :as package-store]
@@ -120,6 +121,7 @@
                           workspace-dir
                           {:preset preset-id
                            :preset-registry preset-registry
+                           :hook-point-registry (hooks/default-hook-points)
                            :notifications []
                            :policies (vec (or policies []))
                            :outbox []}))
@@ -333,6 +335,8 @@
                                   :status (:package/status package-state)
                                   :version (:package/version package-state)})))
         :unread-notifications (count (notification/unread-notifications snapshot))
+        :hook-point-count (count (:hook-point-registry snapshot))
+        :hook-handler-count (reduce + 0 (map count (vals (:hook-handler-registry snapshot))))
         :policies (vec (:policies snapshot))
         :outbox-count (count (:outbox snapshot))
         :recent-events (->> (:events snapshot)

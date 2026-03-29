@@ -165,7 +165,7 @@ manifest parsing 也要在这一阶段切到目标合同。主形状采用 [doc/
 
 这个里程碑结束后，MVP 最重要的功能差距会被真正填平：package tool 通过 `"<package>/<tool>"` 被调用，短名只剩兼容语义。用户可见结果是：两个 package 可以同时导出同名 tool 而不互相踩踏，调用者在使用短名遇到歧义时能收到确定性的错误，而不是隐式覆盖或随机行为。完成后运行 `clojure -M:test`，预期至少有一个新增测试加载两个导出 `"parse"` 的 package，并证明 `{:tool-name "parse"}` 会失败，而 `{:tool-id "csv-tools/parse"}` 与 `{:tool-id "json-tools/parse"}` 都能成功。
 
-新增 [src/grass/runtime/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/dispatch.clj) 统一处理 tool lookup、兼容解析、runtime context 构造和 `:tool-called` event 记录。随后更新 [src/grass/runtime.clj](/Users/mike/projs/main/grass/src/grass/runtime.clj) 中公开的 `tool-call`，使其主合同变为 `{:tool-id ..., :arguments ..., :session ...}`，同时兼容 `{:tool-name ...}`。查找规则必须写死并通过测试覆盖。
+新增 [src/grass/runtime/lifecycle/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/lifecycle/dispatch.clj) 统一处理 tool lookup、兼容解析、runtime context 构造和 `:tool-called` event 记录。随后更新 [src/grass/runtime.clj](/Users/mike/projs/main/grass/src/grass/runtime.clj) 中公开的 `tool-call`，使其主合同变为 `{:tool-id ..., :arguments ..., :session ...}`，同时兼容 `{:tool-name ...}`。查找规则必须写死并通过测试覆盖。
 
 如果请求里带了 `:tool-id`，就直接从 `:tool-registry` 里找；找不到时抛出 `ex-info`，并在 ex-data 中写明 `:kind :grass/unknown-tool`。
 
@@ -351,7 +351,7 @@ runtime invocation context 也要同步切换。`ctx` 里的 `:call-tool` 合同
     (load-package-entry! runtime package-name manifest) => nil
     (resolve-package-exports runtime package-name manifest) => {:tools [...] :lenses [...] :hook-handlers [...]}
 
-在 [src/grass/runtime/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/dispatch.clj) 中定义至少等价于下面行为的 helper：
+在 [src/grass/runtime/lifecycle/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/lifecycle/dispatch.clj) 中定义至少等价于下面行为的 helper：
 
     (resolve-tool-target snapshot {:tool-id ... :tool-name ...}) => tool registry entry or throw
     (runtime-context runtime session) => ctx map

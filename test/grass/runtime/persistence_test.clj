@@ -121,3 +121,38 @@
                           (runtime/tool-call runtime-b
                                              {:tool-id "pkg.consumer/consumer"
                                               :arguments {:value "data"}}))))))
+
+(deftest restore-fails-when-a-loaded-package-now-declares-an-unknown-hook-point
+         (let [workspace-dir (.toString
+                              (java.nio.file.Files/createTempDirectory
+                               "grass-persistence-hook-test"
+                               (make-array java.nio.file.attribute.FileAttribute 0)))
+               hook-files (support/package-files
+                           {:package-name "restore.hook"
+                            :description "Restore hook package"
+                            :entry-ns 'grass.testpkg.restore.hook
+                            :entry-file "src/grass/testpkg/restore/hook.clj"
+                            :entry-source "(ns grass.testpkg.restore.hook)\n\n(defn ok-hook [ctx payload]\n  :ok)\n"
+                            :exports [{:type :hook-handler
+                                       :name "ok"
+                                       :hook-point :heartbeat-start
+                                       :var 'grass.testpkg.restore.hook/ok-hook
+                                       :description "Observe heartbeat start"}]})
+               runtime-a (runtime/create-runtime {:workspace-dir workspace-dir})]
+              (runtime/package-create! runtime-a {:files hook-files})
+              (runtime/package-test! runtime-a {:package "restore.hook"})
+              (runtime/package-load! runtime-a {:package "restore.hook"})
+              (let [package-edn (java.io.File. workspace-dir "packages/restore.hook/0.1.0/package.edn")
+                    manifest-data (edn/read-string (slurp package-edn))
+                    invalid-manifest (-> manifest-data
+                                         (assoc-in [:exports 0 :hook-point] :after-llm-response))]
+                   (spit package-edn (pr-str invalid-manifest)))
+              (let [error (try
+                           (runtime/create-runtime {:workspace-dir workspace-dir})
+                           nil
+                           (catch clojure.lang.ExceptionInfo error
+                                  error))]
+                   (is (= :grass/package-restore-failed (:kind (ex-data error))))
+                   (is (= :grass/unknown-hook-point (:cause-kind (ex-data error))))
+                   (is (= "restore.hook" (:package (ex-data error))))
+                   (is (= :after-llm-response (:hook-point (ex-data error)))))))

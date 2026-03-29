@@ -1,5 +1,6 @@
 (ns grass.control.preset
-    (:require [grass.runtime.state :as state]))
+    (:require [grass.runtime.lifecycle.hooks :as hooks]
+              [grass.runtime.state :as state]))
 
 (def ^:private default-preset-key :home)
 
@@ -67,12 +68,19 @@
 (defn switch-preset!
       [runtime preset-id]
       (let [snapshot (state/runtime-snapshot runtime)
-            preset (resolve-preset snapshot preset-id)]
+            preset (resolve-preset snapshot preset-id)
+            previous-preset (:preset snapshot)
+            switched-at (state/now)]
            (swap! (:state runtime)
                   assoc
                   :preset (:id preset))
            (state/append-event! runtime
                                 :preset-switched
                                 {:preset (:id preset)})
+           (hooks/run-hooks! runtime
+                             {:hook-point :preset-switched
+                              :payload {:from previous-preset
+                                        :to (:id preset)
+                                        :switched-at switched-at}})
            {:preset (:id preset)
             :switched true}))

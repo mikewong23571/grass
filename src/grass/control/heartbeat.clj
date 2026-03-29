@@ -4,6 +4,7 @@
               [grass.execution.tool-defs :as tool-defs]
               [grass.perception.prompt :as prompt]
               [grass.runtime :as runtime]
+              [grass.runtime.lifecycle.hooks :as hooks]
               [grass.runtime.state :as state]))
 
 (def default-model "gpt-5.4")
@@ -75,6 +76,11 @@
                                  :heartbeat-start
                                  {:preset (:preset (runtime/runtime-snapshot runtime))
                                   :user-message user-message})
+            (hooks/run-hooks! runtime
+                              {:hook-point :heartbeat-start
+                               :payload {:preset (:preset (runtime/runtime-snapshot runtime))
+                                         :user-message user-message
+                                         :interval-ms interval-ms}})
             (let [prompt-model (prompt/assemble-prompt-model runtime {:max-fragment-chars max-fragment-chars
                                                                       :user-message user-message})
                   _ (reset! prompt-model* prompt-model)
@@ -104,6 +110,11 @@
                                       :heartbeat-finished
                                       {:preset (:preset prompt-model)
                                        :tool-call-count (count final-tool-calls)})
+                 (hooks/run-hooks! runtime
+                                   {:hook-point :heartbeat-finished
+                                    :payload {:preset (:preset prompt-model)
+                                              :tool-call-count (count final-tool-calls)
+                                              :final-response final-response}})
                  (let [runtime-state-after (runtime/runtime-snapshot runtime)
                        events-appended (subvec (vec (:events runtime-state-after)) start-index)]
                       {:preset (:preset prompt-model)
@@ -131,4 +142,13 @@
                                              {:preset (or (:preset @prompt-model*)
                                                           (:preset (runtime/runtime-snapshot runtime)))
                                               :message message})
+                        (try
+                         (hooks/run-hooks! runtime
+                                           {:hook-point :heartbeat-failed
+                                            :payload {:preset (or (:preset @prompt-model*)
+                                                                  (:preset (runtime/runtime-snapshot runtime)))
+                                                      :message message
+                                                      :error t}})
+                         (catch Throwable _
+                                nil))
                         (throw t))))))

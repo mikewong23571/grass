@@ -1,6 +1,8 @@
 (ns grass.runtime.loader
-    (:require [grass.runtime.manifest :as manifest]
+    (:require [grass.runtime.lifecycle.hooks :as hooks]
+              [grass.runtime.manifest :as manifest]
               [grass.runtime.package-store :as package-store]
+              [grass.runtime.state :as state]
               [grass.runtime.test-runner :as test-runner]))
 
 (defn load-package-entry!
@@ -61,23 +63,26 @@
         :lens/var (:var export)})
 
 (defn- resolve-hook-handler-export
-       [package-name export]
+       [snapshot package-name export]
+       (hooks/validate-hook-point! snapshot package-name (:hook-point export))
        (resolve-var! (:var export) export)
        {:export/type :hook-handler
         :package/name package-name
+        :hook-handler/export-name (:name export)
         :hook-handler/name (manifest/tool-id package-name (:name export))
         :hook-handler/hook-point (:hook-point export)
         :hook-handler/description (:description export)
         :hook-handler/var (:var export)})
 
 (defn resolve-package-exports
-      [_runtime package-name manifest]
-      (reduce (fn [acc export]
-                  (case (:type export)
-                        :tool (update acc :tools conj (resolve-tool-export package-name export))
-                        :lens (update acc :lenses conj (resolve-lens-export package-name export))
-                        :hook-handler (update acc :hook-handlers conj (resolve-hook-handler-export package-name export))))
-              {:tools []
-               :lenses []
-               :hook-handlers []}
-              (:exports manifest)))
+      [runtime package-name manifest]
+      (let [snapshot (state/runtime-snapshot runtime)]
+           (reduce (fn [acc export]
+                       (case (:type export)
+                             :tool (update acc :tools conj (resolve-tool-export package-name export))
+                             :lens (update acc :lenses conj (resolve-lens-export package-name export))
+                             :hook-handler (update acc :hook-handlers conj (resolve-hook-handler-export snapshot package-name export))))
+                   {:tools []
+                    :lenses []
+                    :hook-handlers []}
+                   (:exports manifest))))

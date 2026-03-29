@@ -281,14 +281,14 @@ Heartbeat 的间隔可以动态调整——有事时密集，无事时稀疏。
 
 生命周期中每个 seam 的可编程扩展点。
 
-Hook 允许在 Agent 的一次 heartbeat 生命周期中的关键节点插入自定义逻辑。每个节点支持 before / after / around 三种挂载方式。
+当前已经落地的 Hook MVP 只提供 runtime-defined hook points 和 package hook-handler 的实际执行语义。它允许 package 在 notification 到达、preset 切换、heartbeat 开始/结束/失败，以及 tool 执行前后这些节点观察 runtime，并通过受限 hook context 做 side effect。当前阶段还不支持 around、short-circuit、参数改写或结果改写。
 
 Hook 在架构上拆成两部分：
 
 - `Hook Point`：由 runtime 定义的生命周期扩展点
 - `Hook Handler`：由 package 导出的处理器，声明自己挂载到哪个 hook point
 
-加载 package 时，runtime 将 hook-handler 注册到对应的 `hook-point` 下。
+加载 package 时，runtime 会校验 hook point 是否属于 runtime contract；未知 point 直接失败。合法 handler 会注册到对应 `hook-point` 下，并在该 point 发生时按确定性顺序运行。handler failure 会被记成 `:hook-failed` event，但不会阻断主 tool、notification 或 heartbeat 流程。
 
 **类比**：操作系统的系统调用 / Emacs 的 hook + advice。
 
@@ -565,7 +565,7 @@ Codex 原生工具始终可用，不受 preset 限制——它们是 Agent 操�
 | **MVP**（当前目标） | 打通自生长闭环 | package-create/test/load/call + package-read/search |
 | **v2.0** | Preset + Lens | 4 个预定义 preset，prompt 动态组装，lens/tool registry |
 | **v2.1** | Agent Heartbeat | heartbeat 循环，notification 机制 |
-| **v2.2** | Hook 系统 | runtime-defined hook points + package hook-handlers |
+| **v2.2** | Hook 系统 | runtime-defined hook points + package hook-handlers，已具备最小执行语义 |
 | **v2.3** | Stateful Tools | tool state 持久化 |
 | **v3** | Human 治理层 | policy 系统，approval gate |
 | **v4** | 隔离与安全 | 沙箱执行，权限模型 |

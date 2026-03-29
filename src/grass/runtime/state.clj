@@ -22,9 +22,10 @@
 (defn create-runtime-state
       ([workspace-dir]
        (create-runtime-state workspace-dir {}))
-      ([workspace-dir {:keys [preset preset-registry notifications policies outbox heartbeat]
+      ([workspace-dir {:keys [preset preset-registry hook-point-registry notifications policies outbox heartbeat]
                        :or {preset :home
                             preset-registry {}
+                            hook-point-registry {}
                             notifications []
                             policies []
                             outbox []
@@ -35,6 +36,7 @@
         :tool-registry {}
         :tool-short-name-index {}
         :lens-registry {}
+        :hook-point-registry hook-point-registry
         :hook-handler-registry {}
         :events []
         :current-package nil

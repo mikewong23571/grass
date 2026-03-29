@@ -122,6 +122,38 @@
                           (take-last 2)
                           (mapv :event/type))))))
 
+(deftest heartbeat-failed-hook-does-not-mask-the-original-heartbeat-error
+         (let [host-runtime (support/temp-runtime)
+               files (support/package-files
+                      {:package-name "hook.heartbeat.fail"
+                       :description "Heartbeat failed hook"
+                       :entry-ns 'grass.testpkg.hook.heartbeat.fail
+                       :entry-file "src/grass/testpkg/hook/heartbeat/fail.clj"
+                       :entry-source "(ns grass.testpkg.hook.heartbeat.fail)\n\n(defn explode-on-failed [ctx payload]\n  (throw (AssertionError. \"hook boom\")))\n"
+                       :exports [{:type :hook-handler
+                                  :name "explode-on-failed"
+                                  :hook-point :heartbeat-failed
+                                  :var 'grass.testpkg.hook.heartbeat.fail/explode-on-failed
+                                  :description "Explode on failure"}]})]
+              (runtime/package-create! host-runtime {:files files})
+              (runtime/package-test! host-runtime {:package "hook.heartbeat.fail"})
+              (runtime/package-load! host-runtime {:package "hook.heartbeat.fail"})
+              (let [error (try
+                           (heartbeat/run-heartbeat!
+                            host-runtime
+                            {:run-turn (fn [_]
+                                           (throw (ex-info "runner boom" {:kind :demo/runner-boom})))})
+                           nil
+                           (catch clojure.lang.ExceptionInfo error
+                                  error))
+                    event-types (->> (:events (runtime/runtime-snapshot host-runtime))
+                                     (take-last 3)
+                                     (mapv :event/type))]
+                   (is (= "runner boom" (.getMessage error)))
+                   (is (= :demo/runner-boom (:kind (ex-data error))))
+                   (is (= [:heartbeat-start :heartbeat-failed :hook-failed]
+                          event-types)))))
+
 (deftest transport-tool-names-are-stable-and-unique
          (let [host-runtime (support/temp-runtime)
                preset (get-in (runtime/runtime-snapshot host-runtime) [:preset-registry :coding])

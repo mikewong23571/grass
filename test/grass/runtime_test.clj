@@ -296,7 +296,7 @@
                        :description "CSV package"
                        :entry-ns 'grass.testpkg.csv.bundle
                        :entry-file "src/grass/testpkg/csv/bundle.clj"
-                       :entry-source "(ns grass.testpkg.csv.bundle)\n\n(defn parse-tool [ctx {:keys [value]}]\n  (str \"csv:\" value))\n\n(defn preview-lens [ctx state]\n  state)\n\n(defn log-hook [ctx event]\n  event)\n"
+                       :entry-source "(ns grass.testpkg.csv.bundle)\n\n(defn parse-tool [ctx {:keys [value]}]\n  (str \"csv:\" value))\n\n(defn preview-lens [ctx state]\n  state)\n\n(defn log-hook [ctx event]\n  ((:notify ctx) {:message (str \"hook saw \" (:tool-id event))})\n  event)\n"
                        :exports [{:type :tool
                                   :name "parse"
                                   :var 'grass.testpkg.csv.bundle/parse-tool
@@ -326,7 +326,14 @@
                    (is (contains? (:lens-registry snapshot) "csv-preview"))
                    (is (contains? (:lens-registry snapshot) "notifications"))
                    (is (= ["csv.tools/log-csv-ops"]
-                          (mapv :hook-handler/name (get (:hook-handler-registry snapshot) :after-tool-execute)))))))
+                          (mapv :hook-handler/name (get (:hook-handler-registry snapshot) :after-tool-execute)))))
+              (is (= "csv:data"
+                     (sut/tool-call runtime {:tool-id "csv.tools/parse"
+                                             :arguments {:value "data"}})))
+              (is (= ["hook saw csv.tools/parse"]
+                     (mapv :outbox/message (:outbox (sut/runtime-snapshot runtime)))))
+              (is (= :hook-fired
+                     (:event/type (last (:events (sut/runtime-snapshot runtime))))))))
 
 (deftest runtime-inspect-returns-summary-by-default-and-precise-paths-on-demand
          (let [runtime (temp-runtime)]
@@ -337,6 +344,8 @@
                    (is (= :home (:preset summary)))
                    (is (= nil (:current-package summary)))
                    (is (= 1 (:unread-notifications summary)))
+                   (is (= 8 (:hook-point-count summary)))
+                   (is (= 0 (:hook-handler-count summary)))
                    (is (= [{:package "grass.core"
                             :status :loaded
                             :version "0.1.0"}]

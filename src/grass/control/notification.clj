@@ -1,5 +1,6 @@
 (ns grass.control.notification
-    (:require [grass.runtime.state :as state]))
+    (:require [grass.runtime.lifecycle.hooks :as hooks]
+              [grass.runtime.state :as state]))
 
 (def terminal-statuses
      #{:handled :dismissed})
@@ -43,6 +44,9 @@
                                 {:notification/id (:notification/id notification)
                                  :notification/type (:notification/type notification)
                                  :notification/source (:notification/source notification)})
+           (hooks/run-hooks! runtime
+                             {:hook-point :notification-arrive
+                              :payload notification})
            notification))
 
 (defn unread-notifications

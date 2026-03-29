@@ -194,22 +194,32 @@
                           (visit! package-name)))
             (let [loaded-order (mapv (fn [package-name]
                                          [package-name (get packages package-name)])
-                                     @ordered)]
-                 (reduce (fn [acc [package-name package-state]]
-                             (let [manifest-data (:package/manifest package-state)
-                                   {:keys [loaded-namespaces]} (loader/load-package-entry!
-                                                                runtime
-                                                                package-name
-                                                                manifest-data
-                                                                package-state)
-                                   exports (loader/resolve-package-exports runtime package-name manifest-data)]
-                                  (assoc acc
-                                         package-name
-                                         (assoc package-state
-                                                :package/loaded-namespaces loaded-namespaces
-                                                :package/loaded-exports exports))))
-                         packages
-                         loaded-order))))
+                                     @ordered)
+                  restore-step (fn [acc [package-name package-state]]
+                                   (try
+                                    (let [manifest-data (:package/manifest package-state)
+                                          {:keys [loaded-namespaces]} (loader/load-package-entry!
+                                                                       runtime
+                                                                       package-name
+                                                                       manifest-data
+                                                                       package-state)
+                                          exports (loader/resolve-package-exports runtime package-name manifest-data)]
+                                         (assoc acc
+                                                package-name
+                                                (assoc package-state
+                                                       :package/loaded-namespaces loaded-namespaces
+                                                       :package/loaded-exports exports)))
+                                    (catch Throwable t
+                                           (let [data (ex-data t)]
+                                                (package-restore-error
+                                                 "Package reload failed during restore"
+                                                 (merge {:package package-name
+                                                         :version (:package/version package-state)
+                                                         :cause-kind (:kind data)
+                                                         :cause-message (or (.getMessage t)
+                                                                            "restore reload failed")}
+                                                        (dissoc data :kind)))))))]
+                 (reduce restore-step packages loaded-order))))
 
 (defn- normalize-restored-heartbeat
        [heartbeat]

@@ -1,5 +1,6 @@
-(ns grass.runtime.dispatch
-    (:require [grass.runtime.state :as state]))
+(ns grass.runtime.lifecycle.dispatch
+    (:require [grass.runtime.lifecycle.hooks :as hooks]
+              [grass.runtime.state :as state]))
 
 (defn resolve-tool-target
       [snapshot {:keys [tool-id tool-name]}]
@@ -58,6 +59,12 @@
       (let [snapshot (state/runtime-snapshot runtime)
             tool-entry (resolve-tool-target snapshot request)
             tool-var (:tool/var tool-entry)
+            normalized-arguments (or arguments {})
+            base-payload {:package (:package/name tool-entry)
+                          :tool-id (:tool/id tool-entry)
+                          :tool-name (:tool/name tool-entry)
+                          :arguments normalized-arguments
+                          :session session}
             resolved (try
                       (requiring-resolve tool-var)
                       (catch Throwable _
@@ -68,11 +75,29 @@
                                       :tool-id (:tool/id tool-entry)
                                       :tool-name (:tool/name tool-entry)
                                       :tool-var tool-var})))
-           (let [result ((var-get resolved) (runtime-context runtime session) (or arguments {}))]
-                (state/append-event! runtime
-                                     :tool-called
-                                     {:package (:package/name tool-entry)
-                                      :tool-id (:tool/id tool-entry)
-                                      :tool-name (:tool/name tool-entry)
-                                      :arguments arguments})
-                result)))
+           (hooks/run-hooks! runtime
+                             {:hook-point :before-tool-execute
+                              :session session
+                              :payload base-payload})
+           (try
+            (let [result ((var-get resolved) (runtime-context runtime session) normalized-arguments)]
+                 (state/append-event! runtime
+                                      :tool-called
+                                      base-payload)
+                 (hooks/run-hooks! runtime
+                                   {:hook-point :after-tool-execute
+                                    :session session
+                                    :payload (assoc base-payload :result result)})
+                 result)
+            (catch Throwable t
+                   (try
+                    (hooks/run-hooks! runtime
+                                      {:hook-point :tool-failed
+                                       :session session
+                                       :payload (assoc base-payload
+                                                       :error t
+                                                       :error-message (or (.getMessage t)
+                                                                          "tool failed"))})
+                    (catch Throwable _
+                           nil))
+                   (throw t)))))

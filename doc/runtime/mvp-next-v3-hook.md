@@ -19,8 +19,9 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 - [x] (2026-03-29 14:05Z) 新建 `doc/runtime/mvp-next-v3-hook.md` ExecPlan，明确写死最小 hook scope、触发点、失败语义、验证方式与暂不实现的部分。
 - [x] (2026-03-29 14:22Z) 基于 review 修正计划缺口：补上 `:tool-failed` hook point、明确 restore 期间的 unknown hook point 硬失败语义，并要求 `heartbeat-failed` hook 绝不能覆盖原始异常。
 - [x] (2026-03-29 14:33Z) 再次基于 review 修正文档验证缺口：把 restore smoke 改成修改 package store 中的真实 `package.edn`，收回 hook handler 可直接追加任意结构化 event 的过度承诺，并补一个手工可观察的多 handler 顺序 smoke。
-- [ ] 实现 runtime-owned hook point registry 与 hook engine，并把触发点接入 notification、preset、heartbeat、tool dispatch。
-- [ ] 补齐 hook 自动化测试、smoke 脚本与必要文档更新，并用 `clojure -M:test` 证明 hook 真正执行。
+- [x] (2026-03-29 14:54Z) 实现 `src/grass/runtime/lifecycle/hooks.clj`，把 runtime-owned hook point registry 接入 `state/create-runtime-state` 与 `create-runtime`，并在 `loader/resolve-package-exports` 中对 hook point 做 load-time validation。
+- [x] (2026-03-29 14:54Z) 把 hook engine 接到 `dispatch`、`notification`、`preset`、`heartbeat`，新增 `:hook-fired` / `:hook-failed` 事件，确保 `:tool-failed` 与 `:heartbeat-failed` hooks 不覆盖原始异常。
+- [x] (2026-03-29 14:54Z) 补齐 `test/grass/runtime/hook_test.clj`、扩展 runtime/persistence/heartbeat 测试与设计文档，并以 `clojure -M:test` 跑通 55 个测试、217 条断言。
 
 ## Surprises & Discoveries
 
@@ -34,15 +35,19 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 - Observation: 当前 runtime 的主要生命周期 seam 已经以公开函数形式存在，hook engine 可以接在这些稳定入口上，而不需要先做大规模模块重写。
   Evidence:
-    [src/grass/control/notification.clj](/Users/mike/projs/main/grass/src/grass/control/notification.clj) 负责 notification enqueue/mark；[src/grass/control/preset.clj](/Users/mike/projs/main/grass/src/grass/control/preset.clj) 负责 preset switch；[src/grass/control/heartbeat.clj](/Users/mike/projs/main/grass/src/grass/control/heartbeat.clj) 负责 heartbeat；[src/grass/runtime/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/dispatch.clj) 负责 tool call dispatch。
+    [src/grass/control/notification.clj](/Users/mike/projs/main/grass/src/grass/control/notification.clj) 负责 notification enqueue/mark；[src/grass/control/preset.clj](/Users/mike/projs/main/grass/src/grass/control/preset.clj) 负责 preset switch；[src/grass/control/heartbeat.clj](/Users/mike/projs/main/grass/src/grass/control/heartbeat.clj) 负责 heartbeat；[src/grass/runtime/lifecycle/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/lifecycle/dispatch.clj) 负责 tool call dispatch。
 
 - Observation: hook 如果直接复用完整 tool context，会立刻引入嵌套 tool dispatch 和无限递归风险，尤其是在 `:after-tool-execute` handler 再次调用 `:call-tool` 时。
   Evidence:
-    当前 `dispatch/runtime-context` 在 [src/grass/runtime/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/dispatch.clj) 中暴露了 `:call-tool`、package lifecycle、notification mutation 等完整能力面；若 hook handler 无限制继承这套 surface，`after-tool-execute -> call-tool -> after-tool-execute` 会自然形成递归。
+    当前 `dispatch/runtime-context` 在 [src/grass/runtime/lifecycle/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/lifecycle/dispatch.clj) 中暴露了 `:call-tool`、package lifecycle、notification mutation 等完整能力面；若 hook handler 无限制继承这套 surface，`after-tool-execute -> call-tool -> after-tool-execute` 会自然形成递归。
 
 - Observation: restore 会对 persisted `:loaded` package 重新执行 export resolve，因此 hook point 合同变化不仅影响新的 `package-load!`，也直接影响已有 workspace 的重新启动。
   Evidence:
     [src/grass/runtime/persistence.clj](/Users/mike/projs/main/grass/src/grass/runtime/persistence.clj) 在 `restore-runtime-state` 中会调用 `reload-loaded-packages`，而后者又会重新执行 `loader/resolve-package-exports`。
+
+- Observation: 如果直接按 fully-qualified `:hook-handler/name` 排序，多 package 场景会把 package 前缀误带进执行顺序，和 smoke 中“`a-first` 应先于 `z-last`”的预期不一致。
+  Evidence:
+    首次实现后 `test/grass/runtime/hook_test.clj` 的多 handler 顺序测试得到 `["z-last" "a-first"]`；将排序键改成 manifest 中声明的短名，再用 fully-qualified name 做 tie-break 后，`clojure -M:test` 全量通过。
 
 ## Decision Log
 
@@ -70,8 +75,8 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
   Rationale: hook point 属于 runtime contract，不属于 package 自定义资源。若不在 load 时校验，hook handler 会退化成“manifest 里写了个永远不会触发的字符串”，这会让扩展面 silently fail。
   Date/Author: 2026-03-29 / Codex
 
-- Decision: hook 执行顺序在本阶段按 `:hook-handler/name` 的字典序固定。
-  Rationale: 当前 `:packages` map 的迭代顺序不应被拿来作为语义合同。显式排序可以让测试、重启恢复和多 package 共存时都得到确定性顺序。
+- Decision: hook 执行顺序在本阶段按 manifest 中声明的 handler 短名排序；若短名相同，再以 fully-qualified `:hook-handler/name` 做稳定 tie-break。
+  Rationale: 直接按 fully-qualified name 排序会把 package 前缀混入语义，导致跨 package 的 `a-first` / `z-last` 这类直观顺序被反转。以短名为主、全名为辅既保留了确定性，也更贴近 package 作者声明的 handler 名称。
   Date/Author: 2026-03-29 / Codex
 
 - Decision: restore 遇到 persisted loaded package 使用未知 hook point 时必须硬失败，并返回 restore-aware 的结构化异常，而不是悄悄跳过该 package 或把它降级成未加载状态。
@@ -84,15 +89,15 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 ## Outcomes & Retrospective
 
-这份计划刚建立时，仓库处于一个很典型的“contract 先行但执行面缺失”的状态：manifest、loader、registry、测试命名都已经承认 hook-handler 的存在，但 runtime 没有任何地方真正 fire 一个 hook。下一阶段的价值不在于“再加一层抽象”，而在于让这套 contract 首次变成对用户可见、对测试可见、对 future policy 可复用的行为。
+这次实现完成后，Grass 已经第一次拥有可证明存在的 Hook MVP。runtime 现在内建了固定 hook point registry，会在 package load 和 restore 时拒绝未知 hook point；notification、preset、heartbeat、tool dispatch 这四条 lifecycle seam 都会实际 fire 对应 handler；hook success / failure 也会以 `:hook-fired` / `:hook-failed` 进入事件流。用户已经可以通过 outbox 副作用和全量测试看到 hook 真正执行，而不是只停留在 registry 里。
 
-如果本计划按边界落地，Grass 会第一次拥有真正的 Extension Plane。它仍然不会是完整治理系统，也不会是成熟插件框架，但它会让 package 在 notification、preset、heartbeat、tool execution 这些生命周期接缝上挂载观察逻辑。届时，hook 将从“设计文档里的一个词”变成“runtime 中可证明存在的一条路径”。
+这次落地也验证了最关键的约束是合理的。受限 hook context 足够支撑“观察 + 发消息”的 sidecar 用法，同时避免 `:call-tool` 递归；`tool-failed` 与 `heartbeat-failed` hooks 都能看到失败，但不会覆盖原始异常；restore path 也和 load path 保持了一致的硬失败合同。多 handler 顺序最后采用“短名优先、全名兜底”的排序键，既满足 determinism，也符合 smoke 中对跨 package 顺序的直觉。
 
-当前已知仍然留给后续阶段的内容包括：hook short-circuit / around 语义、policy blocking、tool-state 读写、approval gate，以及更细粒度的 hook payload budget 控制。这些都不应在本阶段提前混入。相对地，本阶段必须补齐的最小对称性已经在这份计划里写死：tool success 走 `:after-tool-execute`，tool failure 走 `:tool-failed`，heartbeat failure hook 也必须保留原始异常。
+后续仍然明确留在下一阶段的内容没有变化：around / short-circuit hooks、policy blocking、tool-state 读写、approval gate，以及更细的 payload budget 控制。这些都不应回流到本阶段已经完成的 Hook MVP 里。
 
 ## Context and Orientation
 
-这是一个 Clojure 仓库。当前公开 runtime facade 位于 [src/grass/runtime.clj](/Users/mike/projs/main/grass/src/grass/runtime.clj)。runtime state 由 [src/grass/runtime/state.clj](/Users/mike/projs/main/grass/src/grass/runtime/state.clj) 管理，package manifest 由 [src/grass/runtime/manifest.clj](/Users/mike/projs/main/grass/src/grass/runtime/manifest.clj) 解析，package load 与 export resolve 分别在 [src/grass/runtime/loader.clj](/Users/mike/projs/main/grass/src/grass/runtime/loader.clj) 和 [src/grass/runtime/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/dispatch.clj) 中完成。
+这是一个 Clojure 仓库。当前公开 runtime facade 位于 [src/grass/runtime.clj](/Users/mike/projs/main/grass/src/grass/runtime.clj)。runtime state 由 [src/grass/runtime/state.clj](/Users/mike/projs/main/grass/src/grass/runtime/state.clj) 管理，package manifest 由 [src/grass/runtime/manifest.clj](/Users/mike/projs/main/grass/src/grass/runtime/manifest.clj) 解析，package load 与 export resolve 分别在 [src/grass/runtime/loader.clj](/Users/mike/projs/main/grass/src/grass/runtime/loader.clj) 和 [src/grass/runtime/lifecycle/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/lifecycle/dispatch.clj) 中完成。
 
 当前 `grass.core` 已经是 builtin package，提供 lens 和 runtime meta-tools。heartbeat 在 [src/grass/control/heartbeat.clj](/Users/mike/projs/main/grass/src/grass/control/heartbeat.clj) 中实现；notification lifecycle 在 [src/grass/control/notification.clj](/Users/mike/projs/main/grass/src/grass/control/notification.clj) 中实现；preset switch 在 [src/grass/control/preset.clj](/Users/mike/projs/main/grass/src/grass/control/preset.clj) 中实现。`mvp-next-v2` 已经让这些入口具备 durable state 和最小 scheduler，因此现在最合适的 Hook MVP 做法，是把 hook engine 插到这些现成 seam 上，而不是先重做 runtime 架构。
 
@@ -108,7 +113,7 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 这个里程碑结束后，runtime 将第一次显式拥有“有哪些 hook point 是合法的”这份合同。用户可见结果是：一个 package 如果导出了未知 `:hook-point`，`package-load!` 会直接失败并指出问题；一个合法的 hook export 则会继续按原样加载。完成后运行测试，预期至少有一条新测试断言未知 hook point 会抛出 `:grass/unknown-hook-point`。
 
-先新增一个专门承载 hook 合同和执行逻辑的 namespace，推荐路径为 [src/grass/runtime/hooks.clj](/Users/mike/projs/main/grass/src/grass/runtime/hooks.clj)。在这里定义 `default-hook-points`，它返回一个 map，至少包含以下 key：
+先新增一个专门承载 hook 合同和执行逻辑的 namespace，推荐路径为 [src/grass/runtime/lifecycle/hooks.clj](/Users/mike/projs/main/grass/src/grass/runtime/lifecycle/hooks.clj)。在这里定义 `default-hook-points`，它返回一个 map，至少包含以下 key：
 
     :notification-arrive
     :preset-switched
@@ -144,7 +149,7 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 这个里程碑结束后，hook 将第一次真的被调用。用户可见结果是：加载一个订阅 `:before-tool-execute`、`:after-tool-execute` 或 `:tool-failed` 的 package 后，执行任意已注册 tool 时，hook handler 会按固定顺序运行，并留下可见副作用。完成后运行测试，预期至少有一条测试证明 `after-tool-execute` handler 可以通过 `:notify` 往 outbox 写入一条消息，同时主 tool 结果保持不变；也至少有一条测试证明 tool 抛错时 `:tool-failed` 会被 fire。
 
-在 [src/grass/runtime/hooks.clj](/Users/mike/projs/main/grass/src/grass/runtime/hooks.clj) 中定义 hook engine 的核心 helper。至少要有下面这些等价职责：
+在 [src/grass/runtime/lifecycle/hooks.clj](/Users/mike/projs/main/grass/src/grass/runtime/lifecycle/hooks.clj) 中定义 hook engine 的核心 helper。至少要有下面这些等价职责：
 
     (hook-point-known? snapshot hook-point) => boolean
     (hook-handlers-for snapshot hook-point) => sorted vector
@@ -161,9 +166,9 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 必要时也可以包含一个只读的 snapshot helper，但不要暴露 `:call-tool`、`package-create`、`package-test`、`package-load` 或任何会再次进入 tool dispatch 的入口。这样本阶段的 hook 能做“记录、观察、发消息”，但不会自然演化成递归执行器。
 
-`run-hooks!` 的执行合同也要在这里固定。对某个 hook point，先从 `:hook-handler-registry` 取出全部 handler，再按 `:hook-handler/name` 排序，然后逐个 `requiring-resolve` 它们的 `:hook-handler/var` 并调用 `(handler ctx payload)`。每次成功调用都追加 `:hook-fired` event，payload 至少包含 `:hook-point`、`:hook-handler/name` 和一个简洁 summary；每次失败都追加 `:hook-failed` event，携带 point、handler name 和错误消息。注意：本阶段的 hook return value 不参与主流程，也不需要聚合进 runtime state；它只用于测试或临时调试，真正稳定的观测手段是 event 和副作用。
+`run-hooks!` 的执行合同也要在这里固定。对某个 hook point，先从 `:hook-handler-registry` 取出全部 handler，再按 manifest 中声明的 handler 短名排序，并用 fully-qualified `:hook-handler/name` 做稳定 tie-break，然后逐个 `requiring-resolve` 它们的 `:hook-handler/var` 并调用 `(handler ctx payload)`。每次成功调用都追加 `:hook-fired` event，payload 至少包含 `:hook-point`、`:hook-handler/name` 和一个简洁 summary；每次失败都追加 `:hook-failed` event，携带 point、handler name 和错误消息。注意：本阶段的 hook return value 不参与主流程，也不需要聚合进 runtime state；它只用于测试或临时调试，真正稳定的观测手段是 event 和副作用。
 
-然后把这条 engine 接进 [src/grass/runtime/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/dispatch.clj)。`invoke-tool` 在 resolve 到 `tool-entry` 之后、真正调用 tool var 之前先 fire `:before-tool-execute`；在 handler 成功返回结果之后 fire `:after-tool-execute`；若 tool var 抛错，则在 rethrow 前 fire `:tool-failed`。这些 point 的 payload 应至少包含：
+然后把这条 engine 接进 [src/grass/runtime/lifecycle/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/lifecycle/dispatch.clj)。`invoke-tool` 在 resolve 到 `tool-entry` 之后、真正调用 tool var 之前先 fire `:before-tool-execute`；在 handler 成功返回结果之后 fire `:after-tool-execute`；若 tool var 抛错，则在 rethrow 前 fire `:tool-failed`。这些 point 的 payload 应至少包含：
 
     {:tool-id ...
      :tool-name ...
@@ -191,7 +196,7 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 这个里程碑结束后，任何后续贡献者都能从测试和文档直接看出 Hook MVP 的真实边界。用户可见结果是：`clojure -M:test` 会明确覆盖 unknown hook point、tool hooks、control hooks、hook failure non-fatal 语义，以及 hook registry introspection。完成后，设计文档中的“v2.2 Hook 系统”也应从纯未来目标变成“已具备最小实现”的状态描述。
 
-新增 [test/grass/hook_test.clj](/Users/mike/projs/main/grass/test/grass/hook_test.clj) 作为主测试文件。至少覆盖七类场景。第一，unknown hook point package 在 `package-load!` 时失败，并返回 `:grass/unknown-hook-point`。第二，已有 workspace 中含未知 hook point 的 persisted loaded package 时，新的 `create-runtime` 会以 restore-aware 异常失败，而不是静默降级。第三，`after-tool-execute` handler 会在 tool 调用后运行，且能通过 `:notify` 产生可见 outbox 副作用。第四，tool 抛错时 `:tool-failed` handler 会运行，且原始 tool 异常仍被调用方收到。第五，hook handler 抛错时，runtime 会追加 `:hook-failed` event，但主 tool result 仍然成功返回。第六，两个 package 同时订阅同一 hook point 时，runtime 会按 `:hook-handler/name` 的字典序执行它们。第七，`notification-arrive`、`preset-switched`、`heartbeat-start`、`heartbeat-finished` 这些 control seam 都会 fire 对应 hook。
+新增 [test/grass/runtime/hook_test.clj](/Users/mike/projs/main/grass/test/grass/runtime/hook_test.clj) 作为主测试文件。至少覆盖七类场景。第一，unknown hook point package 在 `package-load!` 时失败，并返回 `:grass/unknown-hook-point`。第二，已有 workspace 中含未知 hook point 的 persisted loaded package 时，新的 `create-runtime` 会以 restore-aware 异常失败，而不是静默降级。第三，`after-tool-execute` handler 会在 tool 调用后运行，且能通过 `:notify` 产生可见 outbox 副作用。第四，tool 抛错时 `:tool-failed` handler 会运行，且原始 tool 异常仍被调用方收到。第五，hook handler 抛错时，runtime 会追加 `:hook-failed` event，但主 tool result 仍然成功返回。第六，两个 package 同时订阅同一 hook point 时，runtime 会按 handler 短名的字典序执行它们，并用 fully-qualified name 做稳定 tie-break。第七，`notification-arrive`、`preset-switched`、`heartbeat-start`、`heartbeat-finished` 这些 control seam 都会 fire 对应 hook。
 
 同时更新已有测试。扩展 [test/grass/runtime_test.clj](/Users/mike/projs/main/grass/test/grass/runtime_test.clj)，让现有的 hook registration 断言再加上一条“同一 package 的 hook handler 真能执行”的场景。扩展 [test/grass/control/heartbeat_test.clj](/Users/mike/projs/main/grass/test/grass/control/heartbeat_test.clj)，验证 fake `run-turn` 下 heartbeat hook 的事件顺序，并明确断言 `heartbeat-failed` hook 失败时，抛给调用方的仍是原始 heartbeat 异常。扩展 [test/grass/persistence_test.clj](/Users/mike/projs/main/grass/test/grass/persistence_test.clj)，覆盖 persisted loaded package 的 unknown hook point restore failure。若 [test/grass/tools_test.clj](/Users/mike/projs/main/grass/test/grass/tools_test.clj) 里有 runtime summary 或 builtin surface 的断言，也要同步补上 hook-aware summary 字段。
 
@@ -231,7 +236,7 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
    预期第一行仍打印原始 tool 异常，例如 `{:kind :demo/boom :message "boom"}`；outbox 里同时出现 `"tool failed hook.fail/boom"`；事件里出现 `:hook-fired` 而不是新的顶层失败替换原异常。
 
-5. 加一个多 handler 顺序 smoke，证明同一 hook point 下的执行顺序真的是按 `:hook-handler/name` 字典序，而不是 map iteration 巧合。
+5. 加一个多 handler 顺序 smoke，证明同一 hook point 下的执行顺序真的是按 handler 短名字典序（并以 fully-qualified name 做 tie-break），而不是 map iteration 巧合。
 
        rm -rf .grass-runtime-hook-order
        clojure -M -e "(require '[grass.runtime :as rt]) (let [runtime (rt/create-runtime {:workspace-dir \".grass-runtime-hook-order\"}) files-a {\"package.edn\" (pr-str {:name \"hook.alpha\" :version \"0.1.0\" :description \"alpha\" :entry {:ns 'grass.hook.alpha :files [\"src/grass/hook/alpha.clj\"]} :tests {:namespaces [] :files []} :exports [{:type :hook-handler :name \"z-last\" :hook-point :after-tool-execute :var 'grass.hook.alpha/z-last :description \"z\"}]}) \"src/grass/hook/alpha.clj\" \"(ns grass.hook.alpha)\\n\\n(defn z-last [ctx payload] ((:notify ctx) {:message \\\"z-last\\\"}))\\n\"} files-b {\"package.edn\" (pr-str {:name \"hook.beta\" :version \"0.1.0\" :description \"beta\" :entry {:ns 'grass.hook.beta :files [\"src/grass/hook/beta.clj\"]} :tests {:namespaces [] :files []} :exports [{:type :tool :name \"echo\" :var 'grass.hook.beta/echo-tool :description \"echo\" :input-schema {:type \"object\"}} {:type :hook-handler :name \"a-first\" :hook-point :after-tool-execute :var 'grass.hook.beta/a-first :description \"a\"}]}) \"src/grass/hook/beta.clj\" \"(ns grass.hook.beta)\\n\\n(defn echo-tool [ctx {:keys [value]}] value)\\n(defn a-first [ctx payload] ((:notify ctx) {:message \\\"a-first\\\"}))\\n\"}] (rt/package-create! runtime {:files files-a}) (rt/package-test! runtime {:package \"hook.alpha\"}) (rt/package-load! runtime {:package \"hook.alpha\"}) (rt/package-create! runtime {:files files-b}) (rt/package-test! runtime {:package \"hook.beta\"}) (rt/package-load! runtime {:package \"hook.beta\"}) (rt/tool-call runtime {:tool-id \"hook.beta/echo\" :arguments {:value \"ok\"}}) (println (pr-str (map :outbox/message (:outbox (rt/runtime-snapshot runtime))))))"
@@ -264,7 +269,7 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 第四，tool hooks 和 control hooks 都必须存在。至少 `:before-tool-execute`、`:after-tool-execute`、`:tool-failed`、`:notification-arrive`、`:preset-switched`、`:heartbeat-start`、`:heartbeat-finished`、`:heartbeat-failed` 这些 point 都要能被 package 订阅并触发。
 
-第五，执行顺序必须是确定性的。多个 package 同时订阅同一个 point 时，测试应能证明 runtime 按 `:hook-handler/name` 的顺序依次执行，而不是依赖 map iteration 或 JVM 巧合。
+第五，执行顺序必须是确定性的。多个 package 同时订阅同一个 point 时，测试应能证明 runtime 按 handler 短名的顺序依次执行，并在同名时用 fully-qualified name 做稳定 tie-break，而不是依赖 map iteration 或 JVM 巧合。
 
 第六，restore 语义必须和 load-time contract 一致。若 persisted loaded package 的 hook point 已不合法，新的 `create-runtime` 必须失败并指出问题；runtime 不得静默跳过该 package，也不得自动把它降级成未加载状态。
 
@@ -298,7 +303,7 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 ## Interfaces and Dependencies
 
-在 [src/grass/runtime/hooks.clj](/Users/mike/projs/main/grass/src/grass/runtime/hooks.clj) 中定义至少等价于下面职责的接口：
+在 [src/grass/runtime/lifecycle/hooks.clj](/Users/mike/projs/main/grass/src/grass/runtime/lifecycle/hooks.clj) 中定义至少等价于下面职责的接口：
 
     (defn default-hook-points [] => {:notification-arrive {...} :tool-failed {...} ...})
     (defn hook-point-known? [snapshot hook-point] => boolean)
@@ -314,7 +319,7 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 在 [src/grass/runtime/loader.clj](/Users/mike/projs/main/grass/src/grass/runtime/loader.clj) 中，`resolve-package-exports` 必须在处理 `:hook-handler` export 时校验 `:hook-point` 是否存在；未知 point 抛出 `:grass/unknown-hook-point`。在 [src/grass/runtime/persistence.clj](/Users/mike/projs/main/grass/src/grass/runtime/persistence.clj) 中，restore 对 persisted loaded package 做相同校验；若失败，必须抛出 `:grass/package-restore-failed`，并在 ex-data 中保留 `:cause-kind :grass/unknown-hook-point`、`:package`、`:hook-point` 和 `:known-hook-points`。
 
-在 [src/grass/runtime/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/dispatch.clj) 中，`invoke-tool` 的执行路径最终必须满足：
+在 [src/grass/runtime/lifecycle/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/lifecycle/dispatch.clj) 中，`invoke-tool` 的执行路径最终必须满足：
 
     resolve tool
     fire :before-tool-execute hooks
@@ -341,3 +346,5 @@ Revision note: 2026-03-29 / Codex. 初始创建 `mvp-next-v3-hook` ExecPlan。�
 Revision note: 2026-03-29 / Codex. 根据 review 修补计划缺口：补上 `:tool-failed` 这条缺失的 tool lifecycle seam；明确 restore 期间遇到 invalid persisted hook 必须硬失败；并把 `heartbeat-failed` hook 不能覆盖原始异常写成硬合同和测试要求。
 
 Revision note: 2026-03-29 / Codex. 根据第二轮 review 修补验证与表述问题：restore smoke 现在修改 package store 中真实的 `package.edn`，与 v2 的 source-of-truth 合同保持一致；手工验收新增了多 handler 顺序 smoke；同时把 hook handler 能做的副作用表述收紧为 `:notify` 和 runtime-owned hook events，避免暗示存在未定义的自定义 event API。
+
+Revision note: 2026-03-29 / Codex. 完成 Hook MVP 实现并同步文档：新增 `src/grass/runtime/lifecycle/hooks.clj`、把 hook contract 接入 loader/restore/runtime bootstrap、把 execution seam 接入 tool/notification/preset/heartbeat，并补齐自动化测试与设计文档。实现中发现 fully-qualified handler name 会污染跨 package 顺序，于是把排序修正为“导出短名优先、全名 tie-break”，与 smoke 期望保持一致。
