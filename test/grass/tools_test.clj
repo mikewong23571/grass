@@ -1,6 +1,5 @@
 (ns grass.tools-test
-    (:require [clojure.edn :as edn]
-              [clojure.test :refer [deftest is testing]]
+    (:require [clojure.test :refer [deftest is testing]]
               [grass.runtime :as runtime]
               [grass.tools :as sut]))
 
@@ -16,7 +15,7 @@
 
 (deftest meta-tool-registry-builds-wire-friendly-definitions
          (let [registry (sut/exposed-tool-registry (sut/create-runtime {:workspace-dir (.toString (java.nio.file.Files/createTempDirectory "grass-tools-test" (make-array java.nio.file.attribute.FileAttribute 0)))}))]
-              (is (= ["package-create" "package-load" "package-search" "package-test" "tool-call" "tool-create"]
+              (is (= ["package-create" "package-load" "package-read" "package-search" "package-test" "tool-call"]
                      (sort (map :name (:tool-definitions registry)))))
               (is (contains? (:tools-by-name registry) "package-create"))))
 
@@ -39,39 +38,33 @@
 (deftest dispatch-tool-call-normalizes-meta-tool-arguments
          (let [host-runtime (sut/create-runtime {:workspace-dir (.toString (java.nio.file.Files/createTempDirectory "grass-normalize-test" (make-array java.nio.file.attribute.FileAttribute 0)))})
                registry (sut/exposed-tool-registry host-runtime)
-               create-response (sut/dispatch-tool-call
-                                registry
-                                {:name "tool-create"
-                                 :arguments {:name "adder"
-                                             :description "Adds two numbers"
-                                             :inputSchema {:type "object"}
-                                             :source "(fn [ctx {:keys [a b]}] (+ a b))"}})]
-              (is (= true (:success create-response)))
+               _ (sut/tool-create! host-runtime {:name "adder"
+                                                 :description "Adds two numbers"
+                                                 :input-schema {:type "object"}
+                                                 :source "(fn [ctx {:keys [a b]}] (+ a b))"})]
               (runtime/package-test! host-runtime {:package "tool.adder"})
               (runtime/package-load! host-runtime {:package "tool.adder"})
               (is (= "9"
                      (get-in (sut/dispatch-tool-call
                               registry
                               {:name "tool-call"
-                               :arguments {:toolName "adder"
+                               :arguments {:toolId "tool.adder/adder"
                                            :arguments {:a 4 :b 5}}})
                              [:content-items 0 :text])))))
 
-(deftest dispatch-tool-call-wraps-package-create-and-errors
+(deftest tool-create-helper-builds-a-modern-single-tool-package
          (let [host-runtime (sut/create-runtime {:workspace-dir (.toString (java.nio.file.Files/createTempDirectory "grass-dispatch-test" (make-array java.nio.file.attribute.FileAttribute 0)))})
                registry (sut/exposed-tool-registry host-runtime)
-               response (sut/dispatch-tool-call
-                         registry
-                         {:name "tool-create"
-                          :arguments {:name "adder"
-                                      :description "Adds two numbers"
-                                      :input-schema {:type "object"}
-                                      :source "(fn [ctx {:keys [a b]}] (+ a b))"}})
-               payload (edn/read-string (get-in response [:content-items 0 :text]))]
-              (testing "tool-create sugar returns a package-create result"
-                       (is (= true (:success response)))
+               payload (sut/tool-create! host-runtime {:name "adder"
+                                                       :description "Adds two numbers"
+                                                       :input-schema {:type "object"}
+                                                       :source "(fn [ctx {:keys [a b]}] (+ a b))"})]
+              (testing "tool-create helper returns a package-create result"
                        (is (= "tool.adder" (:package payload)))
                        (is (= true (:created payload))))
+              (testing "package-read is exposed but tool-create is not"
+                       (is (contains? (:tools-by-name registry) "package-read"))
+                       (is (not (contains? (:tools-by-name registry) "tool-create"))))
               (testing "unknown meta tool"
                        (is (= {:success false
                                :content-items [{:type "inputText"
@@ -79,12 +72,16 @@
                               (sut/dispatch-tool-call registry {:name "missing"
                                                                 :arguments {}}))))
               (testing "created package can be loaded through runtime"
-                       (is (= {:package "tool.adder"
-                               :passed true
-                               :summary {:test 1 :pass 1 :fail 0 :error 0}
-                               :output ""}
-                              (runtime/package-test! host-runtime {:package "tool.adder"})))
+                       (let [test-result (runtime/package-test! host-runtime {:package "tool.adder"})]
+                            (is (= {:package "tool.adder"
+                                    :passed true
+                                    :summary {:test 1 :pass 1 :fail 0 :error 0}
+                                    :failures []}
+                                   (dissoc test-result :output)))
+                            (is (string? (:output test-result))))
                        (is (= {:package "tool.adder"
                                :loaded true
-                               :exports ["adder"]}
+                               :exports {:tools ["tool.adder/adder"]
+                                         :lenses []
+                                         :hook-handlers []}}
                               (runtime/package-load! host-runtime {:package "tool.adder"}))))))

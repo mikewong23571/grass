@@ -90,8 +90,12 @@
              "package-load"
              {:package (arg-value arguments :package "package" :package-name "package-name" :packageName "packageName")}
 
+             "package-read"
+             {:package (arg-value arguments :package "package" :package-name "package-name" :packageName "packageName")}
+
              "tool-call"
-             {:tool-name (arg-value arguments :tool-name "tool-name" :toolName "toolName" :name "name")
+             {:tool-id (arg-value arguments :tool-id "tool-id" :toolId "toolId")
+              :tool-name (arg-value arguments :tool-name "tool-name" :toolName "toolName" :name "name")
               :arguments (or (arg-value arguments :arguments "arguments") {})}
 
              "package-search"
@@ -120,7 +124,8 @@
                               :files [ns-file]}
                       :tests {:namespaces [test-ns]
                               :files [test-file]}
-                      :exports [{:tool-name name
+                      :exports [{:type :tool
+                                 :name name
                                  :var (symbol (str ns-name) (str name "-tool"))
                                  :description description
                                  :input-schema input-schema}]})
@@ -166,12 +171,21 @@
                        :required ["package"]
                        :additionalProperties false}
         :handler #(runtime/package-load! runtime %)}
+       {:name "package-read"
+        :description "Read one package, including status, exports, test result, and files."
+        :input-schema {:type "object"
+                       :properties {:package {:type "string"}}
+                       :required ["package"]
+                       :additionalProperties false}
+        :handler #(runtime/package-read runtime %)}
        {:name "tool-call"
         :description "Call an exported tool from a loaded package."
         :input-schema {:type "object"
-                       :properties {:tool-name {:type "string"}
+                       :properties {:tool-id {:type "string"}
+                                    :tool-name {:type "string"}
                                     :arguments {:type "object"}}
-                       :required ["tool-name"]
+                       :anyOf [{:required ["tool-id"]}
+                               {:required ["tool-name"]}]
                        :additionalProperties false}
         :handler #(runtime/tool-call runtime %)}
        {:name "package-search"
@@ -179,17 +193,7 @@
         :input-schema {:type "object"
                        :properties {:query {:type "string"}}
                        :additionalProperties false}
-        :handler #(runtime/package-search runtime (:query %))}
-       {:name "tool-create"
-        :description "Compatibility sugar that creates a single-tool package from one function source string."
-        :input-schema {:type "object"
-                       :properties {:name {:type "string"}
-                                    :description {:type "string"}
-                                    :input-schema {:type "object"}
-                                    :source {:type "string"}}
-                       :required ["name" "description" "input-schema" "source"]
-                       :additionalProperties false}
-        :handler #(tool-create! runtime %)}])
+        :handler #(runtime/package-search runtime (:query %))}])
 
 (defn exposed-tool-registry
       [runtime]

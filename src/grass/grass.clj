@@ -25,7 +25,8 @@
                               :files [entry-file]}
                       :tests {:namespaces [test-ns]
                               :files [test-file]}
-                      :exports [{:tool-name "adder"
+                      :exports [{:type :tool
+                                 :name "adder"
                                  :var 'grass.demo.adder/adder-tool
                                  :description "Add two integers"
                                  :input-schema {:type "object"
@@ -57,8 +58,8 @@
         "3. Call package-load for package "
         (pr-str "demo.adder")
         ". "
-        "4. Call tool-call using tool-name "
-        (pr-str "adder")
+        "4. Call tool-call using tool-id "
+        (pr-str "demo.adder/adder")
         " and arguments "
         (pr-str {:a lhs :b rhs})
         ". "
@@ -164,7 +165,7 @@
             (println (str "Loaded packages: "
                           (pr-str (sort (keys (:packages runtime-state))))))
             (println (str "Exported tools: "
-                          (pr-str (sort (keys (:tool-index runtime-state))))))
+                          (pr-str (sort (keys (:tool-registry runtime-state))))))
             (println final-response))
        (catch Throwable t
               (binding [*out* *err*]

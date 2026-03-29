@@ -17,9 +17,11 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 - [x] (2026-03-29 10:42Z) 将原先的纲要式说明重写为正式 ExecPlan，并将计划标题定为 `mvp-impl`。
 - [x] (2026-03-29 10:51Z) 基于 review 修正计划中的关键缺口：补回 `package-read` 的对外接口地位，明确 namespace 污染处理、package 覆盖后的 registry 失效规则，以及 `ctx/:call-tool` 的精确合同。
 - [x] (2026-03-29 10:56Z) 再次收紧计划中的剩余歧义：将 namespace ownership 写成硬约束，明确 repair loop 需清理“旧加载 namespace 与当前声明 namespace 的并集”，并固定 `tool-create` 只保留为 `grass.tools` 中的普通 helper。
-- [ ] 实现新的 runtime state 和 manifest contract，让 `:packages` 成为唯一 source of truth，并从 package metadata 派生 registry。
-- [ ] 补齐 MVP 缺失行为：package-scoped `tool-id`、结构化 `package-read` / `package-search`、`lens` / `hook-handler` 注册、短名歧义错误。
-- [ ] 更新 meta-tool wiring、测试和示例，使仓库展示的行为与 `doc/grass-runtime-v2-mvp.md` 完全一致。
+- [x] (2026-03-29 11:12Z) 将 runtime 拆成 facade + internal helpers：新增 `src/grass/runtime/{state,manifest,package_store,test_runner,loader,dispatch}.clj`，并把顶层 state 切到 package-centric 结构，由 `:packages` 派生 `:tool-registry`、`:tool-short-name-index`、`:lens-registry`、`:hook-handler-registry`。
+- [x] (2026-03-29 11:12Z) 实现新的 manifest/export contract，支持 `:type :tool|:lens|:hook-handler`，兼容 legacy `:tool-name` 读取，并把仓库内 package fixtures 与 `tool-create!` 生成器切到新形状。
+- [x] (2026-03-29 11:12Z) 补齐 MVP 缺失行为：`tool-call` 主路径改为 fully-qualified `tool-id`，保留唯一短名兼容分支并在多匹配时抛 `:grass/ambiguous-tool-name`；`package-read` / `package-search` 返回结构化 export summary；`package-load!` 注册 tool、lens、hook-handler 三类导出。
+- [x] (2026-03-29 11:12Z) 完成 repair-loop 与 namespace cleanup 迁移：同版本覆盖时保留旧 `:package/loaded-namespaces` 以便下一次 test/load 清理旧 namespace，同时覆盖后立即清空已加载导出并重建 derived registries。
+- [x] (2026-03-29 11:12Z) 更新 `grass.tools` 固定 meta-tool 集、`grass.grass` demo prompt、运行时测试与工具层测试；`clojure -M:test` 现为 21 tests / 61 assertions 全绿，并额外跑通一次 `math.basic` 的 create/test/load/tool-call smoke。
 
 ## Surprises & Discoveries
 
@@ -46,6 +48,14 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 - Observation: 仅按“当前 manifest 声明的文件扫描 namespace 再 remove-ns”仍然不足以支撑 repair loop，因为上一个版本里已删除或已改名的 namespace 会漏清理。
   Evidence:
     当前实现会在 package state 里保存 `:package/loaded-namespaces`，说明 runtime 已经具备记录“上一次真正加载过哪些 namespace”的机制，这些 namespace 不能在覆盖时被忽略。
+
+- Observation: `clojure.test/run-tests` 在嵌套调用时会污染外层测试计数，除非显式重绑 `clojure.test/*report-counters*`。
+  Evidence:
+    第一次重构后，`package-test!` 中预期失败的 package test 会把整个仓库测试跑红；在 `src/grass/runtime/test_runner.clj` 增加 `t/*report-counters*` 绑定后恢复正常。
+
+- Observation: 想在成功测试时保持 `:output` 为空并不划算，因为 `clojure.test` 的 pass/fail 计数和打印逻辑都走 `report`；硬拦截会导致 summary 丢失 `:pass`。
+  Evidence:
+    一次尝试只转发 `:fail` / `:error` 报告后，`package-test!` 的成功 summary 变成了 `{:pass 0}`，最终选择保留捕获到的原始测试输出，并在断言中只校验结构化字段。
 
 ## Decision Log
 
@@ -85,11 +95,21 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
   Rationale: 这样既能保留仓库里已有的简化构造能力，又不会继续污染 MVP 对外合同。
   Date/Author: 2026-03-29 / Codex
 
+- Decision: package overwrite 时要继承旧 package record 的 `:package/loaded-namespaces`，但不能继承旧 `:package/loaded-exports`。
+  Rationale: repair loop 需要下一次 `package-test!` / `package-load!` 先清掉上一个版本留下来的 namespace；而旧导出又必须在 overwrite 后立刻从顶层 registry 失效。
+  Date/Author: 2026-03-29 / Codex
+
+- Decision: `package-test!` 的 `:output` 保留完整的 `clojure.test` 文本输出，成功和失败场景都一致捕获；调用方若只关心结构化状态，应读取 `:summary` 与 `:failures`。
+  Rationale: 这样最稳妥，避免与 `clojure.test/report` 的内部计数机制打架，同时仍然给 Agent 留下足够调试信息。
+  Date/Author: 2026-03-29 / Codex
+
 ## Outcomes & Retrospective
 
-截至 2026-03-29，这次修改只完成了计划文档本身，没有改动 runtime 代码。当前最重要的结果是：实现路径已经清晰可执行，不再是高层口号，而是从现有工作原型迁移到 package-centric MVP contract 的完整路线图。
+截至 2026-03-29 11:12Z，这份 ExecPlan 对应的 MVP 迁移已经落地。runtime 现在以 `:packages` 为 source of truth，并从 package metadata 派生 tool/lens/hook registries；`tool-call` 主路径改为 fully-qualified `tool-id`；`package-read` / `package-search`、meta-tool wiring、demo fixture 与仓库测试都已经切到新合同。
 
-当前最大的风险不是功能未知，而是迁移过程中的合同切换成本：仓库现在硬编码了旧的 `:tool-name` export 形状、短名 `tool-call` 输入，以及只支持 tool export 的若干测试 fixture。这份计划通过先改 contract、再改 registry、最后改 dispatch 与外部 wiring 的顺序来控制风险。
+这次实现真正填平的不是“代码结构更好看”，而是用户可观察的闭环差距：同版本覆盖修包、重新测试、重新加载、再通过 `"<package>/<tool>"` 调用刚修好的能力已经由自动化测试证明。额外补上的 namespace ownership 校验与旧 namespace 清理，让这个 repair loop 在同 JVM 进程里也不依赖运气。
+
+当前剩余的非阻塞风险主要在未来扩 scope 时的执行语义：`lens` 和 `hook-handler` 已经进入 manifest contract 与 registry，但 prompt assembly / hook execution 仍然没有实现，这与本计划的 MVP 边界保持一致。
 
 ## Context and Orientation
 
@@ -244,6 +264,22 @@ runtime invocation context 也要同步切换。`ctx` 里的 `:call-tool` 合同
     Ran 16 tests containing 40 assertions.
     0 failures, 0 errors.
 
+本轮实现完成后的权威验收输出如下：
+
+    Running tests in #{"test"}
+    Testing grass.runtime-test
+    Testing grass.tools-test
+    Ran 21 tests containing 61 assertions.
+    0 failures, 0 errors.
+
+直接 smoke 运行公开 runtime API 的摘要如下：
+
+    {:package "math.basic", :created true, ...}
+    {:package "math.basic", :passed true, :summary {:test 1, :pass 1, :fail 0, :error 0}, ...}
+    {:package "math.basic", :loaded true, :exports {:tools ["math.basic/adder"], :lenses [], :hook-handlers []}}
+    7
+    ("math.basic/adder")
+
 迁移后的 happy-path package fixture 应接近下面这个形状：
 
     {:name "math.basic"
@@ -352,4 +388,4 @@ runtime invocation context 也要同步切换。`ctx` 里的 `:call-tool` 合同
 
 其中 `tool-call` 的 schema 必须把 `tool-id` 作为主身份字段。`tool-create` 明确保留为 `grass.tools` 中的普通 helper，不进入固定对外 meta-tool 集，但它生成的仍必须是符合新 manifest contract 的单 tool package。
 
-Revision note: 2026-03-29 / Codex. 在上一轮 review 修复基础上继续收紧计划，新增了 namespace ownership 的硬约束、repair loop 对“旧加载 namespace + 当前声明 namespace”并集的清理规则，并明确了 `tool-create` 的最终定位，原因是这些点如果不写死，执行者仍然会面临多条实现岔路。
+Revision note: 2026-03-29 / Codex. 本次 revision 将 ExecPlan 从“待执行设计”更新为“已实现状态”：补充了 runtime/helper 模块拆分、package-centric state、fully-qualified `tool-id` dispatch、namespace cleanup、meta-tool 合同迁移、测试与 smoke 验证结果，并记录了 overwrite 保留 `:package/loaded-namespaces` 与 `clojure.test` output capture 这两个实现中实际出现的关键决策，原因是后续贡献者需要从文档直接理解当前代码为何这样组织。
