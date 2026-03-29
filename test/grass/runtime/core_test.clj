@@ -13,6 +13,7 @@
               (testing "grass.core exports control lenses and tools through normal registries"
                        (is (contains? (:tool-registry snapshot) "grass.core/runtime-inspect"))
                        (is (contains? (:tool-registry snapshot) "grass.core/switch-preset"))
+                       (is (contains? (:tool-registry snapshot) "grass.core/notification-mark"))
                        (is (contains? (:lens-registry snapshot) "notifications"))
                        (is (contains? (:lens-registry snapshot) "runtime-overview")))
               (testing "package-read sees grass.core like any other package"
@@ -22,5 +23,10 @@
                             (is (some #(= {:tool-id "grass.core/runtime-inspect"
                                            :name "runtime-inspect"
                                            :description "Inspect a compact runtime summary or a nested path inside the runtime snapshot."}
+                                          %)
+                                      (get-in package-read [:exports :tools])))
+                            (is (some #(= {:tool-id "grass.core/notification-mark"
+                                           :name "notification-mark"
+                                           :description "Mark a notification as read, handled, or dismissed."}
                                           %)
                                       (get-in package-read [:exports :tools])))))))

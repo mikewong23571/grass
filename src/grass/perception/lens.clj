@@ -3,10 +3,10 @@
 (defn- resolve-lens-var
        [lens-entry]
        (let [var-sym (:lens/var lens-entry)
-             ns-sym (symbol (namespace var-sym))
-             local-sym (symbol (name var-sym))
-             nspace (find-ns ns-sym)
-             resolved (when nspace (ns-resolve nspace local-sym))]
+             resolved (try
+                       (requiring-resolve var-sym)
+                       (catch Throwable _
+                              nil))]
             (when-not resolved
                       (throw (ex-info (str "Unable to resolve lens var " var-sym)
                                       {:kind :grass/unresolved-lens-var

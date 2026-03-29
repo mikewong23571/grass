@@ -8,6 +8,7 @@
               [grass.runtime.loader :as loader]
               [grass.runtime.manifest :as manifest]
               [grass.runtime.package-store :as package-store]
+              [grass.runtime.persistence :as persistence]
               [grass.runtime.state :as state]
               [grass.runtime.test-runner :as test-runner]))
 
@@ -45,6 +46,64 @@
        (manifest/export-summary (:package/name package-state)
                                 (:package/manifest package-state)))
 
+(defn- require-loaded-package-dependencies!
+       [snapshot package-name manifest-data]
+       (let [missing (->> (:dependencies manifest-data)
+                          (keep (fn [dependency]
+                                    (let [dependency-state (get-in snapshot [:packages dependency])]
+                                         (when (not= :loaded (:package/status dependency-state))
+                                               {:package dependency
+                                                :status (:package/status dependency-state)}))))
+                          vec)]
+            (when (seq missing)
+                  (throw (ex-info (str "Package dependencies must be loaded before package-load: " package-name)
+                                  {:kind :grass/package-dependencies-not-loaded
+                                   :package package-name
+                                   :missing missing})))))
+
+(defn- namespace-owner-index
+       [snapshot]
+       (reduce-kv
+        (fn [acc package-name package-state]
+            (reduce (fn [index ns-sym]
+                        (assoc index ns-sym package-name))
+                    acc
+                    (:package/declared-namespaces package-state)))
+        {}
+        (:packages snapshot)))
+
+(defn- cross-package-runtime-dependencies
+       [snapshot package-name loaded-namespaces]
+       (let [owner-index (namespace-owner-index snapshot)]
+            (->> loaded-namespaces
+                 (mapcat (fn [ns-sym]
+                             (when-let [nspace (find-ns ns-sym)]
+                                       (concat
+                                        (vals (ns-aliases nspace))
+                                        (->> (vals (ns-refers nspace))
+                                             (map #(-> % meta :ns))
+                                             (filter some?))))))
+                 (map ns-name)
+                 (keep #(get owner-index %))
+                 (remove #(= package-name %))
+                 distinct
+                 vec)))
+
+(defn- validate-observed-package-dependencies!
+       [snapshot package-name manifest-data loaded-namespaces]
+       (let [declared (set (:dependencies manifest-data))
+             observed (cross-package-runtime-dependencies snapshot package-name loaded-namespaces)
+             undeclared (->> observed
+                             (remove declared)
+                             sort
+                             vec)]
+            (when (seq undeclared)
+                  (throw (ex-info (str "Package uses undeclared runtime dependencies: " package-name)
+                                  {:kind :grass/undeclared-package-dependencies
+                                   :package package-name
+                                   :undeclared undeclared
+                                   :declared (vec (:dependencies manifest-data))})))))
+
 (defn create-runtime
       ([] (create-runtime {}))
       ([{:keys [workspace-dir notification-sink preset policies]
@@ -55,22 +114,39 @@
                         (string? preset) (keyword preset)
                         (nil? preset) (preset-control/default-preset-id)
                         :else preset)
-             preset-registry (preset-control/default-presets)]
+             preset-registry (preset-control/default-presets)
+             base-state (builtin/bootstrap-builtins
+                         (state/create-runtime-state
+                          workspace-dir
+                          {:preset preset-id
+                           :preset-registry preset-registry
+                           :notifications []
+                           :policies (vec (or policies []))
+                           :outbox []}))
+             runtime-ref (volatile! nil)
+             runtime (assoc {:workspace-dir workspace-dir
+                             :notification-sink notification-sink
+                             :scheduler (atom nil)
+                             :state (atom base-state)}
+                            :persist! #(persistence/save-runtime! @runtime-ref))
+             persisted (persistence/load-runtime-data workspace-dir)]
             (preset-control/resolve-preset {:preset-registry preset-registry} preset-id)
-            {:workspace-dir workspace-dir
-             :notification-sink notification-sink
-             :state (atom (builtin/bootstrap-builtins
-                           (state/create-runtime-state
-                            workspace-dir
-                            {:preset preset-id
-                             :preset-registry preset-registry
-                             :notifications []
-                             :policies (vec (or policies []))
-                             :outbox []})))})))
+            (vreset! runtime-ref runtime)
+            (if persisted
+                (do
+                 (reset! (:state runtime)
+                         (persistence/restore-runtime-state runtime base-state persisted))
+                 (persistence/save-runtime! runtime))
+                (persistence/save-runtime! runtime))
+            runtime)))
 
 (defn runtime-snapshot
       [runtime]
       (state/runtime-snapshot runtime))
+
+(defn save-runtime!
+      [runtime]
+      (persistence/save-runtime! runtime))
 
 (defn package-create!
       [runtime {:keys [files]}]
@@ -149,7 +225,11 @@
                                       :package package
                                       :status (:package/status package-state)})))
            (let [manifest-data (:package/manifest package-state)
+                 snapshot-before-load (state/runtime-snapshot runtime)
+                 _ (require-loaded-package-dependencies! snapshot-before-load package manifest-data)
                  {:keys [loaded-namespaces]} (loader/load-package-entry! runtime package manifest-data package-state)
+                 snapshot-after-load (state/runtime-snapshot runtime)
+                 _ (validate-observed-package-dependencies! snapshot-after-load package manifest-data loaded-namespaces)
                  exports (loader/resolve-package-exports runtime package manifest-data)
                  export-summary {:tools (mapv :tool/id (:tools exports))
                                  :lenses (mapv :lens/name (:lenses exports))

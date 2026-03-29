@@ -58,10 +58,10 @@
       (let [snapshot (state/runtime-snapshot runtime)
             tool-entry (resolve-tool-target snapshot request)
             tool-var (:tool/var tool-entry)
-            ns-sym (symbol (namespace tool-var))
-            local-sym (symbol (name tool-var))
-            nspace (find-ns ns-sym)
-            resolved (when nspace (ns-resolve nspace local-sym))]
+            resolved (try
+                      (requiring-resolve tool-var)
+                      (catch Throwable _
+                             nil))]
            (when-not resolved
                      (throw (ex-info (str "Unable to resolve tool var " tool-var)
                                      {:kind :grass/unresolved-tool-var

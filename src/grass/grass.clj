@@ -4,6 +4,7 @@
               [codex.app-server :as codex]
               [grass.control.heartbeat :as heartbeat]
               [grass.control.notification :as notification]
+              [grass.control.scheduler :as scheduler]
               [grass.execution.codex :as grass-codex]
               [grass.execution.tool-defs :as tool-defs]
               [grass.execution.tools :as tools]
@@ -152,11 +153,13 @@
 (defn run-heartbeat-demo
       ([]
        (run-heartbeat-demo {}))
-      ([{:keys [model client-info preset message]
+      ([{:keys [model client-info preset message workspace-dir]
          :or {model default-model
               preset :coding
               message "Inspect the runtime and decide the next action."}}]
-       (let [host-runtime (runtime/create-runtime)
+       (let [runtime-opts (cond-> {}
+                                  workspace-dir (assoc :workspace-dir workspace-dir))
+             host-runtime (runtime/create-runtime runtime-opts)
              _ (notification/enqueue-notification!
                 host-runtime
                 {:type :human-message
@@ -168,6 +171,33 @@
                                        :client-info client-info
                                        :user-message message}))))
 
+(defn run-heartbeat-loop-demo
+      [{:keys [model client-info preset message workspace-dir interval-ms iterations]
+        :or {model default-model
+             preset :coding
+             message "Inspect the runtime and decide the next action."
+             interval-ms 30000}}]
+      (let [runtime-opts (cond-> {}
+                                 workspace-dir (assoc :workspace-dir workspace-dir))
+            host-runtime (runtime/create-runtime runtime-opts)
+            _ (notification/enqueue-notification!
+               host-runtime
+               {:type :human-message
+                :source "human"
+                :content message})
+            _ (runtime/switch-preset! host-runtime {:preset preset})
+            result (scheduler/run-heartbeat-loop!
+                    host-runtime
+                    {:interval-ms interval-ms
+                     :max-iterations iterations
+                     :user-message message
+                     :model model
+                     :client-info client-info})]
+           (assoc result
+                  :runtime-state (runtime/runtime-snapshot host-runtime)
+                  :preset preset
+                  :workspace-dir (:workspace-dir host-runtime))))
+
 (defn- parse-cli-args
        [args]
        (loop [remaining args
@@ -176,7 +206,10 @@
                     :rhs 2
                     :model default-model
                     :preset :coding
-                    :message "Inspect the runtime and decide the next action."}]
+                    :message "Inspect the runtime and decide the next action."
+                    :workspace-dir nil
+                    :interval-ms 30000
+                    :iterations nil}]
              (if-let [arg (first remaining)]
                      (cond
                       (= "--mode" arg)
@@ -209,6 +242,21 @@
                               (recur (nnext remaining) (assoc opts :message value))
                               (throw (ex-info "Missing value for --message" {:kind :grass/invalid-cli-args})))
 
+                      (= "--workspace-dir" arg)
+                      (if-let [value (second remaining)]
+                              (recur (nnext remaining) (assoc opts :workspace-dir value))
+                              (throw (ex-info "Missing value for --workspace-dir" {:kind :grass/invalid-cli-args})))
+
+                      (= "--interval-ms" arg)
+                      (if-let [value (second remaining)]
+                              (recur (nnext remaining) (assoc opts :interval-ms (Long/parseLong value)))
+                              (throw (ex-info "Missing value for --interval-ms" {:kind :grass/invalid-cli-args})))
+
+                      (= "--iterations" arg)
+                      (if-let [value (second remaining)]
+                              (recur (nnext remaining) (assoc opts :iterations (Long/parseLong value)))
+                              (throw (ex-info "Missing value for --iterations" {:kind :grass/invalid-cli-args})))
+
                       (str/starts-with? arg "--")
                       (throw (ex-info (str "Unknown flag: " arg) {:kind :grass/invalid-cli-args}))
 
@@ -222,12 +270,13 @@
 (defn -main
       [& args]
       (try
-       (let [{:keys [mode lhs rhs model preset message]} (parse-cli-args args)]
+       (let [{:keys [mode lhs rhs model preset message workspace-dir interval-ms iterations]} (parse-cli-args args)]
             (case mode
                   :heartbeat
                   (let [{:keys [prompt-model tool-calls final-response]} (run-heartbeat-demo {:model model
                                                                                               :preset preset
-                                                                                              :message message})]
+                                                                                              :message message
+                                                                                              :workspace-dir workspace-dir})]
                        (println (str "Preset: " (:preset prompt-model)))
                        (doseq [fragment (:lens-fragments prompt-model)]
                               (println (:text fragment))
@@ -238,6 +287,25 @@
                        (doseq [call tool-calls]
                               (println (summarize-tool-call-for-cli call)))
                        (println final-response))
+
+                  :heartbeat-loop
+                  (let [{:keys [results heartbeat runtime-state preset workspace-dir]}
+                        (run-heartbeat-loop-demo {:model model
+                                                  :preset preset
+                                                  :message message
+                                                  :workspace-dir workspace-dir
+                                                  :interval-ms interval-ms
+                                                  :iterations iterations})]
+                       (println (str "Heartbeat loop started preset=" preset
+                                     " workspace=" (or workspace-dir (:runtime/workspace-dir runtime-state))
+                                     " interval-ms=" interval-ms
+                                     " iterations=" (or iterations "unbounded")))
+                       (doseq [[idx result] (map-indexed vector results)]
+                              (println (str "Heartbeat " (inc idx)
+                                            " preset=" (:preset result)
+                                            " response=" (summarize-demo-response-text (:final-response result)))))
+                       (println (str "Heartbeat loop stopped with metadata "
+                                     (pr-str heartbeat))))
 
                   (let [{:keys [tool-calls final-response runtime-state]} (run-demo {:lhs lhs :rhs rhs :model model})]
                        (doseq [call tool-calls]

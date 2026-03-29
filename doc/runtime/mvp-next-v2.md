@@ -15,10 +15,10 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 - [x] (2026-03-29 12:28Z) 复读 `.agent/PLANS.md`、`doc/runtime/mvp-next-v1.md`、`doc/runtime/grass-runtime-v2-design.md`、`doc/runtime/grass-runtime-v2-mvp.md`，并对照当前 `src/grass/{runtime,control,perception,execution,grass}.clj` 代码确认 `mvp-next-v2` 的合理边界是“持久化 control state + notification lifecycle + 最小 scheduler”，而不是直接进入 hook engine 或 stateful tool。
 - [x] (2026-03-29 12:28Z) 新建 `doc/runtime/mvp-next-v2.md` ExecPlan，明确下一阶段的范围、模块边界、恢复语义、验收方式和暂不实现的部分。
 - [x] (2026-03-29 12:37Z) 基于计划评审补充恢复边界：明确 package source files 仍以 `packages/` 目录为唯一 source of truth，restore 时必须重建 file index、保留同一个 `:runtime/id`，并把 heartbeat metadata / event retention 的持久化时机写成可测试合同。
-- [ ] 实现 runtime 持久化与恢复：把 control state 与 package metadata 写入 `.grass-runtime/`，并在新的 runtime 实例里恢复 snapshot 与 loaded package registries。
-- [ ] 实现 notification lifecycle 闭环：notifications lens 显示可操作标识，新增 `grass.core/notification-mark` tool，显式改变 notification 状态并让下一次 heartbeat 看见变化。
-- [ ] 实现最小 heartbeat scheduler：支持同步测试 loop 与异步 start/stop wrapper，按固定间隔重复执行 `run-heartbeat!` 并写回 heartbeat metadata。
-- [ ] 补齐自动化测试、CLI smoke 和文档更新，锁死 v2 第二阶段合同。
+- [x] (2026-03-29 13:10Z) 实现 runtime 持久化与恢复：新增 `src/grass/runtime/persistence.clj`，把 control state / notifications / recent events 写入 `.grass-runtime/{state,notifications,events}.edn`，并在同一 `workspace-dir` 上恢复 `:runtime/id`、preset、outbox、heartbeat metadata、recent events，以及 user package file index 与 loaded registries。
+- [x] (2026-03-29 13:10Z) 实现 notification lifecycle 闭环：`notifications` lens 现在显示 `id status type source: content`，新增 `grass.core/notification-mark` tool，并把该 tool 暴露到所有 heartbeat preset；`mark-notification!` 支持 `:read` / `:handled` / `:dismissed`，且状态变化会进入 event log 并持久化。
+- [x] (2026-03-29 13:10Z) 实现最小 heartbeat scheduler：新增 `src/grass/control/scheduler.clj`，提供同步 `run-heartbeat-loop!` 与异步 `start-heartbeat-loop!` / `stop-heartbeat-loop!` / `heartbeat-loop-running?`，heartbeat metadata 会在 loop start / per-run update / failure / stop 时写回 durable state。
+- [x] (2026-03-29 13:10Z) 补齐自动化测试和宿主入口：新增 persistence / notification / scheduler 测试，扩展 builtin 与 heartbeat metadata 断言，新增 `--mode heartbeat-loop` CLI；`clojure -M:test` 与 `clojure -M:lint` 已通过。真实 Codex CLI smoke 未执行，本阶段仍以自动化测试为主验收。
 
 ## Surprises & Discoveries
 
@@ -41,6 +41,14 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 - Observation: 当前 heartbeat demo 已经暴露出“runtime 长期运行后输出会越来越长”的迹象，因此 v2 必须把 heartbeat metadata 和 event retention 明确下来。
   Evidence:
     当前 [src/grass/runtime.clj](/Users/mike/projs/main/grass/src/grass/runtime.clj) 的 `runtime-inspect-summary` 已把 recent events 限制到最后 5 条；若 scheduler 持续写入 heartbeat-start/finished/failed 事件，却没有明确 retention/summary 合同，demo 和 prompt 都会继续膨胀。
+
+- Observation: restore 时不能把 builtin `grass.core` 当普通 loaded package 重新走 `load-package-entry!`，否则会先 `remove-ns 'grass.core` 再因为没有 entry files 无法恢复，连带破坏后续 tool/lens 解析。
+  Evidence:
+    首轮实现里 `reload-loaded-packages` 没有排除 builtin package，`clojure -M:test` 在 persistence / scheduler 测试中稳定报出 `Unable to resolve export var grass.core/notifications-lens`；修正为“只 reload persisted user packages，builtin 直接沿用 blank-state”后恢复正常。
+
+- Observation: `find-ns` / `ns-resolve` 对 builtin tool/lens 的解析在长测试进程里不够鲁棒，统一改成 `requiring-resolve` 更符合 runtime restore 与 CLI 场景。
+  Evidence:
+    [src/grass/runtime/dispatch.clj](/Users/mike/projs/main/grass/src/grass/runtime/dispatch.clj)、[src/grass/runtime/loader.clj](/Users/mike/projs/main/grass/src/grass/runtime/loader.clj) 和 [src/grass/perception/lens.clj](/Users/mike/projs/main/grass/src/grass/perception/lens.clj) 在切换为 `requiring-resolve` 后，builtin wrapper 调用、restore 后的 export rebuild、以及 heartbeat prompt 中的 lens 渲染都恢复稳定。
 
 ## Decision Log
 
@@ -84,11 +92,21 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
   Rationale: 验收要求 restore 后能看见真实的 heartbeat metadata；若只在部分 public facade 或事件追加时保存，crash/stop 后会恢复出过期状态。把保存触发点绑定到每次 `:heartbeat` 结构变化，才能让 scheduler 的成功路径、失败路径和停止路径都具备一致的 durability 语义。
   Date/Author: 2026-03-29 / Codex
 
+- Decision: restore 时 builtin `grass.core` 保持 blank-state 中已加载好的记录，不进入 persisted package reload 阶段。
+  Rationale: builtin package 没有磁盘 entry files；若像 user package 一样先 reset namespaces 再 reload，会把 `grass.core` namespace 从当前 JVM 删除并导致后续 `tool-call` / lens 渲染失效。用户 package 仍按原计划从 `packages/` 目录重建 file index 并按需 reload。
+  Date/Author: 2026-03-29 / Codex
+
+- Decision: runtime 对 tool / lens / export var 的解析从 `find-ns` + `ns-resolve` 统一改为 `requiring-resolve`。
+  Rationale: 这条路径更贴近“按符号解析可调用入口”的真实需求，也减少了 restore、测试进程长时间运行或 namespace 尚未显式 require 时的脆弱性。
+  Date/Author: 2026-03-29 / Codex
+
 ## Outcomes & Retrospective
 
-截至 2026-03-29 12:28Z，这份计划只完成了设计与分解，没有落地实现代码。当前最重要的结果是：`mvp-next-v2` 的目标已经从宽泛的“继续做 v2”收敛为三条清晰的执行线：durable state、notification closure、scheduled heartbeat。这样后续贡献者不会在 package tool exposure、hook engine 或 policy enforcement 上走岔路。
+截至 2026-03-29 13:10Z，`mvp-next-v2` 的三条主线已经落地：runtime durable state、notification lifecycle、最小 heartbeat scheduler 都有代码、测试和 CLI 入口。现在用同一个 `workspace-dir` 重建 runtime 时，control state、recent events、notifications、outbox、heartbeat metadata 与 user package metadata 都会恢复；已是 `:loaded` 的 user package 会重新建立 registries；heartbeat loop 也已经可以同步测试或异步启动/停止。
 
-这份计划刻意把“重启恢复”定义成数据层恢复，而不是 JVM 镜像恢复，也把“持续运行”定义成最小单线程 scheduler，而不是复杂调度策略。这两个边界如果不先写清，后续实现很容易在 persistence、loop ownership 和 notification semantics 上来回返工。
+本轮实现也验证了两个先前在计划里写下的边界是正确的。第一，restore 必须是“数据恢复 + user package reload”，不是把所有 loaded package 一视同仁重放；builtin `grass.core` 需要作为 blank-state 的稳定基座保留。第二，最小 scheduler 的确不需要复杂并发模型：单 future 包一层同步 loop，就足以证明 runtime 可以连续呼吸，同时把 stop / failure 语义保持可测试。
+
+尚未执行的只剩“依赖真实 Codex 凭证的 CLI smoke”。这不阻塞当前阶段验收，因为本阶段的核心合同已经由 `clojure -M:test` 与 `clojure -M:lint` 固定下来。
 
 ## Context and Orientation
 
@@ -387,3 +405,5 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 Revision note: 2026-03-29 / Codex. 初始创建 `mvp-next-v2` ExecPlan，基于 `mvp-next-v1` 已完成的手动 heartbeat 阶段，收敛出下一步的三个核心目标：durable state、notification lifecycle 和最小 scheduler。计划中显式写清了 restore 语义、scheduler 边界与 notification closure 的工具合同，以避免后续实现时在“持久化什么”和“loop 到底由谁控制”上再次发散。
 
 Revision note: 2026-03-29 / Codex. 根据计划评审补充恢复边界和加载机制：明确 package source files 只以 `packages/` 目录为准，restore 时必须重建 file index；明确同一 `workspace-dir` restore 保留 `:runtime/id`；明确 events retention 固定为最近 200 条；明确 heartbeat metadata 的每次结构化变化都必须立即写盘。这样后续实现与验收不会再在 package restore、runtime identity 和 scheduler durability 上出现歧义。
+
+Revision note: 2026-03-29 / Codex. 完成 `mvp-next-v2` 第一轮实现：新增 persistence 与 scheduler namespace，扩展 `grass.core` notification lifecycle surface，补齐 restore / notification / scheduler / heartbeat metadata 测试，并记录 builtin package reload 与 symbol resolution 的实现决策。这样后续贡献者可以直接从本计划和当前工作树继续推进，而不必重新推断 v2 的 durability 与 loop contract。

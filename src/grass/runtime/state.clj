@@ -1,5 +1,16 @@
 (ns grass.runtime.state)
 
+(def recent-event-limit 200)
+
+(def default-heartbeat-state
+     {:status :idle
+      :interval-ms nil
+      :last-started-at nil
+      :last-finished-at nil
+      :next-run-at nil
+      :failure-count 0
+      :last-error nil})
+
 (defn now
       []
       (.toString (java.time.Instant/now)))
@@ -11,12 +22,13 @@
 (defn create-runtime-state
       ([workspace-dir]
        (create-runtime-state workspace-dir {}))
-      ([workspace-dir {:keys [preset preset-registry notifications policies outbox]
+      ([workspace-dir {:keys [preset preset-registry notifications policies outbox heartbeat]
                        :or {preset :home
                             preset-registry {}
                             notifications []
                             policies []
-                            outbox []}}]
+                            outbox []
+                            heartbeat default-heartbeat-state}}]
        {:runtime/id (runtime-id)
         :runtime/workspace-dir workspace-dir
         :packages {}
@@ -30,11 +42,17 @@
         :preset-registry preset-registry
         :notifications notifications
         :policies policies
-        :outbox outbox}))
+        :outbox outbox
+        :heartbeat (merge default-heartbeat-state heartbeat)}))
 
 (defn runtime-snapshot
       [runtime]
       @(:state runtime))
+
+(defn persist-runtime!
+      [runtime]
+      (when-let [persist! (:persist! runtime)]
+                (persist!)))
 
 (defn event-record
       [event-type payload]
@@ -46,9 +64,29 @@
       [runtime event-type payload]
       (let [event (event-record event-type payload)]
            (swap! (:state runtime)
-                  update :events conj
-                  event)
+                  update :events
+                  (fn [events]
+                      (let [updated (conj (vec events) event)]
+                           (if (> (count updated) recent-event-limit)
+                               (subvec updated (- (count updated) recent-event-limit))
+                               updated))))
+           (persist-runtime! runtime)
            event))
+
+(defn normalize-heartbeat-state
+      [heartbeat]
+      (merge default-heartbeat-state heartbeat))
+
+(defn update-heartbeat!
+      [runtime f & args]
+      (let [updated-state (swap! (:state runtime)
+                                 update
+                                 :heartbeat
+                                 (fn [heartbeat]
+                                     (normalize-heartbeat-state
+                                      (apply f (normalize-heartbeat-state heartbeat) args))))]
+           (persist-runtime! runtime)
+           (:heartbeat updated-state)))
 
 (defn- assert-unique!
        [registry registry-key value kind payload]

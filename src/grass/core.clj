@@ -21,14 +21,23 @@
             " version="
             (:package/version package-state)))
 
+(defn- summarize-notification
+       [notification]
+       (str (:notification/id notification)
+            " "
+            (name (:notification/status notification))
+            " "
+            (name (:notification/type notification))
+            " "
+            (:notification/source notification)
+            ": "
+            (:notification/content notification)))
+
 (defn notifications-lens
       [snapshot]
       (let [unread (->> (:notifications snapshot)
                         (filter #(= :unread (:notification/status %)))
-                        (map (fn [notification]
-                                 (str (:notification/source notification)
-                                      ": "
-                                      (:notification/content notification))))
+                        (map summarize-notification)
                         vec)]
            (str "[notifications]\n"
                 (bullet-lines unread))))
@@ -147,6 +156,11 @@
                       :level level
                       :metadata metadata}))
 
+(defn notification-mark-tool
+      [ctx {:keys [notification status]}]
+      ((:mark-notification ctx) {:notification notification
+                                 :status status}))
+
 (defn package-create-tool
       [ctx {:keys [files]}]
       ((:package-create ctx) {:files files}))
@@ -240,6 +254,16 @@
                                    :level {:type "string"}}
                       :required ["message"]
                       :additionalProperties true}}
+      {:type :tool
+       :name "notification-mark"
+       :var 'grass.core/notification-mark-tool
+       :description "Mark a notification as read, handled, or dismissed."
+       :input-schema {:type "object"
+                      :properties {:notification {:type "string"}
+                                   :status {:type "string"
+                                            :enum ["read" "handled" "dismissed"]}}
+                      :required ["notification" "status"]
+                      :additionalProperties false}}
       {:type :tool
        :name "package-create"
        :var 'grass.core/package-create-tool

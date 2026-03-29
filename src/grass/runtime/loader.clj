@@ -25,10 +25,10 @@
 
 (defn- resolve-var!
        [var-sym export]
-       (let [ns-sym (symbol (namespace var-sym))
-             local-sym (symbol (name var-sym))
-             nspace (find-ns ns-sym)
-             resolved (when nspace (ns-resolve nspace local-sym))]
+       (let [resolved (try
+                       (requiring-resolve var-sym)
+                       (catch Throwable _
+                              nil))]
             (when-not resolved
                       (throw (ex-info (str "Unable to resolve export var " var-sym)
                                       {:kind :grass/unresolved-export

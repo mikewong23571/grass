@@ -1,13 +1,29 @@
 (ns grass.control.notification
     (:require [grass.runtime.state :as state]))
 
+(def terminal-statuses
+     #{:handled :dismissed})
+
 (defn- notification-id
        []
        (str "n_" (random-uuid)))
 
 (defn- coerce-status
        [status]
-       (or status :unread))
+       (let [status (cond
+                     (keyword? status) status
+                     (string? status) (keyword status)
+                     (nil? status) :unread
+                     :else status)]
+            (when-not (contains? #{:unread :read :handled :dismissed} status)
+                      (throw (ex-info (str "Unsupported notification status: " status)
+                                      {:kind :grass/invalid-notification-status
+                                       :status status})))
+            status))
+
+(defn notification-status-terminal?
+      [status]
+      (contains? terminal-statuses (coerce-status status)))
 
 (defn enqueue-notification!
       [runtime {:keys [type source content status metadata]
@@ -35,9 +51,16 @@
            (filter #(= :unread (:notification/status %)))
            vec))
 
+(defn active-notifications
+      [snapshot]
+      (->> (:notifications snapshot)
+           (remove #(notification-status-terminal? (:notification/status %)))
+           vec))
+
 (defn mark-notification!
       [runtime notification-id new-status]
-      (let [updated (atom nil)]
+      (let [new-status (coerce-status new-status)
+            updated (atom nil)]
            (swap! (:state runtime)
                   update :notifications
                   (fn [notifications]
@@ -68,6 +91,7 @@
                       :outbox/ts (state/now)}]
            (swap! (:state runtime)
                   update :outbox conj outgoing)
+           (state/persist-runtime! runtime)
            (when-let [notification-sink (:notification-sink runtime)]
                      (notification-sink outgoing))
            (state/append-event! runtime

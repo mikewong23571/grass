@@ -11,6 +11,7 @@
                        :runtime-health
                        :recent-activity]
               :tools ["grass.core/tool-call"
+                      "grass.core/notification-mark"
                       "grass.core/package-search"
                       "grass.core/runtime-inspect"
                       "grass.core/switch-preset"]}
@@ -26,6 +27,7 @@
                         "grass.core/package-read"
                         "grass.core/package-search"
                         "grass.core/tool-call"
+                        "grass.core/notification-mark"
                         "grass.core/runtime-inspect"
                         "grass.core/switch-preset"
                         "grass.core/notify"]}
@@ -35,6 +37,7 @@
                            :task-context
                            :findings]
                   :tools ["grass.core/tool-call"
+                          "grass.core/notification-mark"
                           "grass.core/runtime-inspect"
                           "grass.core/switch-preset"
                           "grass.core/notify"]}
@@ -44,6 +47,7 @@
                            :runtime-overview
                            :pending-tasks]
                   :tools ["grass.core/tool-call"
+                          "grass.core/notification-mark"
                           "grass.core/runtime-inspect"
                           "grass.core/switch-preset"
                           "grass.core/notify"]}})

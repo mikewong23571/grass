@@ -3,6 +3,7 @@
               [clojure.test :refer [deftest is testing]]
               [grass.control.heartbeat :as heartbeat]
               [grass.execution.tool-defs :as tool-defs]
+              [grass.perception.prompt :as prompt]
               [grass.runtime :as runtime]
               [grass.runtime.test-support :as support]))
 
@@ -46,7 +47,10 @@
                             (is (= ["grass.core/runtime-inspect" "grass.core/switch-preset"]
                                    (mapv :tool-id (:tool-calls result))))
                             (is (= "Reviewed runtime and switched to planning."
-                                   (:final-response result))))
+                                   (:final-response result)))
+                            (is (string? (get-in result [:runtime-state-after :heartbeat :last-started-at])))
+                            (is (string? (get-in result [:runtime-state-after :heartbeat :last-finished-at])))
+                            (is (= 0 (get-in result [:runtime-state-after :heartbeat :failure-count]))))
                    (testing "tool calls and heartbeat lifecycle are recorded as events"
                             (is (= [:heartbeat-start :tool-called :preset-switched :tool-called :heartbeat-finished]
                                    (mapv :event/type (:events-appended result)))))
@@ -68,7 +72,55 @@
                      (mapv :event/type (:events-appended result))))
               (is (= 1
                      (get-in (last (:events-appended result))
-                             [:event/payload :tool-call-count])))))
+                             [:event/payload :tool-call-count])))
+              (is (= "2026-03-29T00:00:05Z"
+                     (get-in (heartbeat/run-heartbeat!
+                              host-runtime
+                              {:next-run-at "2026-03-29T00:00:05Z"
+                               :run-turn (fn [_] {:final-response "ok"})})
+                             [:runtime-state-after :heartbeat :next-run-at])))))
+
+(deftest heartbeat-failure-path-updates-structured-metadata
+         (let [host-runtime (support/temp-runtime)
+               error (try
+                      (heartbeat/run-heartbeat!
+                       host-runtime
+                       {:run-turn (fn [_]
+                                      (throw (ex-info "boom" {:kind :test/boom})))})
+                      nil
+                      (catch clojure.lang.ExceptionInfo error
+                             error))
+               heartbeat-state (get-in (runtime/runtime-snapshot host-runtime) [:heartbeat])]
+              (is (= "boom" (.getMessage error)))
+              (is (= 1 (:failure-count heartbeat-state)))
+              (is (= "boom" (:last-error heartbeat-state)))
+              (is (string? (:last-started-at heartbeat-state)))
+              (is (string? (:last-finished-at heartbeat-state)))
+              (is (= [:heartbeat-start :heartbeat-failed]
+                     (->> (:events (runtime/runtime-snapshot host-runtime))
+                          (take-last 2)
+                          (mapv :event/type))))))
+
+(deftest heartbeat-records-failures-that-happen-before-the-turn-runner
+         (let [host-runtime (support/temp-runtime)
+               error (try
+                      (with-redefs [prompt/assemble-prompt-model
+                                    (fn [& _]
+                                        (throw (ex-info "prompt exploded" {:kind :test/prompt-failure})))]
+                                   (heartbeat/run-heartbeat! host-runtime {:run-turn (fn [_] {:final-response "ok"})}))
+                      nil
+                      (catch clojure.lang.ExceptionInfo error
+                             error))
+               heartbeat-state (get-in (runtime/runtime-snapshot host-runtime) [:heartbeat])]
+              (is (= "prompt exploded" (.getMessage error)))
+              (is (= 1 (:failure-count heartbeat-state)))
+              (is (= "prompt exploded" (:last-error heartbeat-state)))
+              (is (string? (:last-started-at heartbeat-state)))
+              (is (string? (:last-finished-at heartbeat-state)))
+              (is (= [:heartbeat-start :heartbeat-failed]
+                     (->> (:events (runtime/runtime-snapshot host-runtime))
+                          (take-last 2)
+                          (mapv :event/type))))))
 
 (deftest transport-tool-names-are-stable-and-unique
          (let [host-runtime (support/temp-runtime)

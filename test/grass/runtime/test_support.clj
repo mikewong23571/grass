@@ -20,8 +20,10 @@
                test-ns
                test-file
                test-source
+               dependencies
                exports]
         :or {description "Package"
+             dependencies []
              exports []}}]
       (cond-> {"package.edn"
                (pr-str {:name package-name
@@ -33,6 +35,7 @@
                                                     test-ns (conj test-ns))
                                 :files (cond-> []
                                                test-file (conj test-file))}
+                        :dependencies dependencies
                         :exports exports})
                entry-file entry-source}
               test-file
