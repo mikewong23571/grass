@@ -37,9 +37,9 @@ Grass 的等式：**Human + LLM + Lisp = 共栖运行时（Symbiotic Runtime）*
 
 **Easy 层**：预定义 preset 让日常使用不繁琐，一键切换整个感知和行动上下文。
 
-### 当前 MVP
+### 当前实现状态
 
-当前 `MVP` 的首要目标不是完整 heartbeat runtime，而是先打通 package lifecycle 的自生长闭环：
+当前仓库已经完成了三层能力，顺序如下：
 
 ```text
 package-search / package-read
@@ -49,9 +49,18 @@ package-search / package-read
 -> tool-call
 -> observe result
 -> package-create again
+
+package lifecycle
+-> builtin grass.core
+-> preset / lens / prompt assembly
+-> single manual heartbeat
+
+durable state
+-> notification lifecycle
+-> minimal heartbeat loop
 ```
 
-`preset / heartbeat / policy / stateful tool / 完整 hook engine` 仍属于完整 v2 目标，但不阻塞 MVP。详见 [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-mvp.md)。
+也就是说，`preset / heartbeat / notification / durable state` 这几条原本属于完整 v2 的能力，现在已经有了一个最小可运行版本；仍未实现的是 policy enforcement、stateful tool runtime、完整 hook engine 和更丰富的 scheduler / governance 机制。package-first MVP 仍然是基础，详见 [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-mvp.md)；落地顺序详见 [mvp-next-v1.md](/Users/mike/projs/main/grass/doc/runtime/mvp-next-v1.md) 和 [mvp-next-v2.md](/Users/mike/projs/main/grass/doc/runtime/mvp-next-v2.md)。
 
 ---
 
@@ -93,7 +102,15 @@ Runtime 的状态就是 Agent 的记忆。不需要额外的 goal 系统或 memo
  :events []              ;; append-only event log
  :notifications []       ;; pending notifications
  :preset :home           ;; current active preset
- :policies []}           ;; human-set constraints
+ :policies []
+ :outbox []
+ :heartbeat {:status :idle
+             :interval-ms nil
+             :last-started-at nil
+             :last-finished-at nil
+             :next-run-at nil
+             :failure-count 0
+             :last-error nil}} ;; human-set constraints + loop metadata
 ```
 
 ### Package
@@ -244,6 +261,8 @@ Agent 自己决定如何处理每条 notification：立即处理、延后处理�
  :notification/content "帮我查一下明天的天气"
  :notification/ts "2025-01-15T14:01:00Z"
  :notification/status :unread}      ;; | :read | :dismissed | :handled
+
+当前实现里，`grass.core/notification-mark` 已经提供显式状态变更入口；`notifications` lens 也会直接展示 notification id 与 status，方便 Agent 在 heartbeat 中关闭消息循环。
 ```
 
 ### Heartbeat
@@ -255,6 +274,8 @@ Agent 的生命节律。Runtime 定期触发 heartbeat，唤醒 Agent。
 Heartbeat 的间隔可以动态调整——有事时密集，无事时稀疏。
 
 **类比**：操作系统的调度器（scheduler）。
+
+当前实现里已经有最小 heartbeat loop：runtime 可以按固定 `interval-ms` 重复调用一次 `run-heartbeat!`，并把每轮的 `last-started-at / last-finished-at / next-run-at / failure-count / last-error` 写入 durable state。JVM 重启后不会自动恢复后台线程，但会恢复这些结构化 metadata，并在同一个 `workspace-dir` 上继续运行。
 
 ### Hook
 

@@ -4,6 +4,12 @@
 
 ## 当前优先阅读
 
+- [mvp-next-v2.md](/Users/mike/projs/main/grass/doc/runtime/mvp-next-v2.md)
+  当前最新的执行计划与实现记录。覆盖 durable state、notification lifecycle、heartbeat loop、真实 smoke 和当前验收边界。
+
+- [mvp-next-v1.md](/Users/mike/projs/main/grass/doc/runtime/mvp-next-v1.md)
+  `mvp-next-v2` 的直接前置阶段。描述 builtin `grass.core`、preset/lens/prompt assembly 和单次 manual heartbeat 的引入过程。
+
 - [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-mvp.md)
   当前 `MVP` 目标。定义最小自生长闭环：`package-create -> package-test -> package-load -> tool-call`。
 
@@ -31,6 +37,8 @@
 
 ```text
 MVP = 先打通 package lifecycle 自生长闭环
+MVP next v1 = 加入 builtin runtime context + manual heartbeat
+MVP next v2 = 加入 durable state + notification lifecycle + minimal heartbeat loop
 v2 design = 完整目标模型
 proposed architecture = 当前建议的分层收敛方式
 historical docs = 早期 package-first 设计背景
