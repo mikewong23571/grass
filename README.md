@@ -46,6 +46,21 @@ the runtime evolve packages freely.
 Each loaded tool still receives a runtime context, so package exports can call
 other loaded tools or package lifecycle functions from inside Clojure.
 
+## Security / Trust Boundary
+
+Package entry files and package tests are executed with `load-file` inside the
+same local JVM process as the runtime. There is no sandboxing, privilege
+separation, or capability filter around that code.
+
+Treat runtime-created packages as trusted local code. A package can read and
+write files, spawn processes, access the network, and otherwise act with the
+same permissions as the user account running this demo.
+
+Persisted runtime files under the workspace directory should also be treated as
+trusted local state. The runtime now rejects unknown EDN tagged literals when
+reading persisted state, but that hardening does not make the workspace safe to
+share with untrusted writers.
+
 ## Run The Demo
 
 ```bash

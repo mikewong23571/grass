@@ -17,9 +17,12 @@ The work matters because this repository is intentionally executing locally gene
 - [x] (2026-03-29 09:46Z) Captured reproducible evidence for the EDN reader behavior, heartbeat event truncation behavior, heartbeat test coverage, runtime-inspect behavior, and current lint status.
 - [x] (2026-03-29 09:58Z) Wrote this initial ExecPlan with prioritized remediation work and concrete validation commands.
 - [x] (2026-03-29 10:12Z) Reviewed the ExecPlan itself and corrected four implementation gaps: loader-vs-dispatch error preservation, restore dependency propagation, legacy event-sequence migration, and scheduler thread lifecycle requirements.
-- [ ] Implement Milestone 1 hardening changes in persistence, dispatch, heartbeat, README, and small cleanup points.
-- [ ] Implement Milestone 2 reliability changes for atomic persistence and restore degradation semantics.
-- [ ] Implement Milestone 3 scheduler and observability improvements, then re-run the full test and lint suite.
+- [x] (2026-03-29 15:29Z) Implemented Milestone 1 hardening changes in persistence, dispatch, heartbeat, README, and small cleanup points. Added `:event/seq` tracking plus legacy restore normalization, hardened persisted EDN parsing, preserved loader and dispatch resolve root causes, enriched heartbeat failure payloads, replaced hardcoded builtin package checks, documented the trust boundary, and fixed the runtime-inspect formatting cleanup.
+- [x] (2026-03-29 15:29Z) Added Milestone 1 regression coverage for unknown EDN tags, loader resolve failures, dispatch resolve failures, heartbeat event truncation, and legacy event-sequence migration. Re-ran `clojure -M:test` and `clojure -M:lint` successfully.
+- [x] (2026-03-29 15:46Z) Implemented Milestone 2 reliability changes. Persistence now writes one atomically replaced `runtime.edn` snapshot and restores from either the new snapshot or the legacy three-file layout. Restore no longer aborts for broken user packages: direct package restore failures become `:restore-failed`, downstream dependents become `:restore-blocked`, registries only include healthy loaded packages, and the degraded states are visible through `package-read`, `package-search`, and `runtime-inspect`.
+- [x] (2026-03-29 15:46Z) Added Milestone 2 regression coverage for new snapshot persistence, legacy three-file restore compatibility, degraded restore with a surviving good package, dependency-blocked restore propagation, and the heartbeat/scheduler single-swap helper refactor. Re-ran `clojure -M:test` and `clojure -M:lint` successfully.
+- [x] (2026-03-29 15:54Z) Implemented Milestone 3 scheduler and builtin validation improvements. `start-heartbeat-loop!` now uses a per-runtime daemon `ScheduledThreadPoolExecutor` instead of a blocking `future` worker, stop semantics cancel scheduled work and shut down the executor cleanly, and builtin exports are validated eagerly during bootstrap so broken symbols fail at runtime creation rather than first use.
+- [x] (2026-03-29 15:54Z) Added Milestone 3 regression coverage for daemon scheduler threads, async scheduler cleanup, and builtin export bootstrap failure. Re-ran `clojure -M:test` and `clojure -M:lint` successfully.
 
 ## Surprises & Discoveries
 
@@ -48,6 +51,28 @@ The work matters because this repository is intentionally executing locally gene
 - Observation: the scheduler concern is valid, but the implementation does not use `Thread/sleep` in production. It blocks a `future` worker by waiting on `deref` with a timeout in `default-sleep-fn`, which still occupies the same pooled thread for the entire interval.
   Evidence:
     `src/grass/control/scheduler.clj` uses `(future ...)` in `start-heartbeat-loop!` and `(deref stop-signal interval-ms ::timeout)` in `default-sleep-fn`.
+
+- Observation: the new `:event/seq` migration path is sufficient to recover correct `:events-appended` behavior from legacy persisted events with no sequence numbers.
+  Evidence:
+    `test/grass/control/heartbeat_test.clj` now strips `:event/seq` plus top-level `:event-seq` from persisted files, restores the runtime, runs one heartbeat, and still observes `[:heartbeat-start :heartbeat-finished]` in `:events-appended`.
+
+- Observation: adding the new resolve-regression tests directly to `test/grass/runtime_test.clj` immediately violated the repository's 400-line namespace limit.
+  Evidence:
+    `clojure -M:lint` initially reported:
+      `lint:file-length test/grass/runtime_test.clj has 460 lines; max is 400.`
+    Moving those tests into `test/grass/runtime/dispatch_test.clj` restored lint compliance.
+
+- Observation: once Milestone 2 landed, `src/grass/runtime/persistence.clj` also exceeded the 400-line namespace limit, so the restore semantics had to be extracted into their own namespace instead of staying inline beside snapshot I/O.
+  Evidence:
+    `clojure -M:lint` reported:
+      `lint:file-length src/grass/runtime/persistence.clj has 459 lines; max is 400.`
+    Moving restore-specific logic into `src/grass/runtime/lifecycle/restore.clj` returned lint to green without weakening the behavior.
+
+- Observation: `Executors/newSingleThreadScheduledExecutor` returns a delegated executor wrapper, not a `ScheduledThreadPoolExecutor`, so calling `setRemoveOnCancelPolicy` required constructing `ScheduledThreadPoolExecutor` directly.
+  Evidence:
+    The first Milestone 3 test run failed with:
+      `ClassCastException: Executors$DelegatedScheduledExecutorService cannot be cast to ScheduledThreadPoolExecutor`
+    Switching to `(ScheduledThreadPoolExecutor. 1 thread-factory)` fixed the issue and kept cleanup behavior explicit.
 
 ## Decision Log
 
@@ -91,11 +116,35 @@ The work matters because this repository is intentionally executing locally gene
   Rationale: otherwise the refactor can pass functional tests while leaking threads or preventing the CLI/test JVM from exiting.
   Date/Author: 2026-03-29 / Codex
 
+- Decision: Keep the new loader/dispatch root-cause regression tests in `test/grass/runtime/dispatch_test.clj` instead of expanding `test/grass/runtime_test.clj`.
+  Rationale: the repository's custom lint rule caps namespace files at 400 lines, and the focused dispatch tests form a coherent sub-area rather than incidental overflow.
+  Date/Author: 2026-03-29 / Codex
+
+- Decision: Represent degraded restore state with two explicit statuses, `:restore-failed` and `:restore-blocked`, and include structured `:package/restore-failure` data directly on the package record.
+  Rationale: the distinction keeps dependency propagation honest, lets registries exclude unhealthy packages deterministically, and makes `package-read` / `runtime-inspect` directly useful during diagnosis.
+  Date/Author: 2026-03-29 / Codex
+
+- Decision: Extract restore semantics into `grass.runtime.lifecycle.restore` while keeping snapshot read/write logic in `grass.runtime.persistence`.
+  Rationale: the code now has a clean split between durable-format concerns and restore-state semantics, and that split was necessary to satisfy the repository's namespace-size lint rule without sacrificing readability.
+  Date/Author: 2026-03-29 / Codex
+
+- Decision: Keep `run-heartbeat-loop!` as the synchronous helper for deterministic tests and CLI flows, but reimplement only `start-heartbeat-loop!` / `stop-heartbeat-loop!` on top of `ScheduledThreadPoolExecutor`.
+  Rationale: this preserves the existing small-step test surface while removing the production concern that idle async heartbeat loops occupy `future` pool threads.
+  Date/Author: 2026-03-29 / Codex
+
+- Decision: Validate builtin exports at bootstrap by requiring their vars, enforcing `grass.core` namespace ownership, and checking that the resolved value is callable.
+  Rationale: the main risk here is latent refactor breakage in static export metadata. A startup assertion provides a fast failure mode with actionable ex-data and does not require a broader type system refactor.
+  Date/Author: 2026-03-29 / Codex
+
 ## Outcomes & Retrospective
 
 Research is complete and the remediation scope is now clearer than the original issue list. Confirmed implementation work clusters around persistence hardening, failure transparency, and heartbeat correctness. The most important scope corrections are that issue 14 is already gone, issue 7 needs a better fix than index clamping, and issue 1 should be described precisely so the security documentation stays credible.
 
-The remaining work is implementation, not discovery. The plan below is intentionally biased toward observable behavior: each accepted fix includes a test, a reproduction command, or a documentation update that a novice can validate locally. A later review of the plan itself also closed four specification holes so the implementation target is now stricter: swallowed resolve errors must be fixed in loader as well as dispatch, restore degradation must propagate to dependents, legacy events must be sequenced during migration, and the scheduler refactor must define thread shutdown semantics.
+All three milestones are now complete and validated. The runtime persists and restores monotonic event sequence numbers, rejects unknown EDN tags in persisted files, preserves root-cause details for both package export resolution and tool dispatch resolution, records richer heartbeat failure payloads, states the trust boundary explicitly in `README.md`, writes one atomically replaced `runtime.edn` snapshot instead of three independently updated files, and now runs async heartbeat scheduling on a runtime-owned daemon `ScheduledThreadPoolExecutor`.
+
+Restore is now predictably degradable instead of all-or-nothing for user packages. A bad package becomes `:restore-failed`, dependents become `:restore-blocked`, healthy packages still load, and the failure metadata is visible through `package-read`, `package-search`, and `runtime-inspect`. Builtin export metadata also fails fast during bootstrap instead of silently drifting until the first tool call. The whole repository is green under both `clojure -M:test` and `clojure -M:lint`.
+
+The original remediation plan is implemented. The only remaining follow-up from the issue list is optional: deciding whether any additional logging beyond the richer in-memory/persisted event stream is worth adding for this demo.
 
 ## Context and Orientation
 
@@ -351,4 +400,4 @@ The single-file persistence format should be one top-level EDN map. A minimal co
 
 The file replacement mechanism should aim for atomic replacement in the same directory. If the implementation does not fsync the parent directory, describe the result as "atomically replaced on supported filesystems" rather than claiming stronger crash-durability guarantees than the code actually enforces.
 
-Revision note: created this ExecPlan on 2026-03-29 after validating the supplied issue list against the current checkout. The original list was preserved in spirit but corrected where the repo evidence showed a different root cause or that the issue was already resolved. Revised later the same day after plan review to close four specification gaps: loader-vs-dispatch root-cause preservation, transitive restore degradation, legacy event-sequence migration, and scheduler shutdown semantics.
+Revision note: created this ExecPlan on 2026-03-29 after validating the supplied issue list against the current checkout. The original list was preserved in spirit but corrected where the repo evidence showed a different root cause or that the issue was already resolved. Revised later the same day after plan review to close four specification gaps: loader-vs-dispatch root-cause preservation, transitive restore degradation, legacy event-sequence migration, and scheduler shutdown semantics. Revised again on 2026-03-29 after Milestone 1 implementation to record the shipped behavior, the new regression tests, and the lint-driven split of dispatch-focused tests into their own namespace. Revised again on 2026-03-29 after Milestone 2 implementation to record the new single-file snapshot format, degraded restore semantics, the extraction of restore logic into its own namespace to satisfy lint constraints, and the full green validation run. Revised again on 2026-03-29 after Milestone 3 implementation to record the executor-backed scheduler, builtin bootstrap validation, the direct `ScheduledThreadPoolExecutor` construction detail discovered during testing, and the final green test/lint results.

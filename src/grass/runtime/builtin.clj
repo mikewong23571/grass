@@ -31,6 +31,51 @@
                            :files []}
                    :exports raw-exports}}))
 
+(defn- validate-builtin-export!
+       [export]
+       (let [var-sym (:var export)]
+            (try
+             (when-not (= "grass.core" (some-> var-sym namespace))
+                       (throw (ex-info (str "Builtin export must resolve within grass.core: " var-sym)
+                                       {:kind :grass/invalid-builtin-export
+                                        :export export
+                                        :export-var var-sym
+                                        :reason :foreign-namespace})))
+             (let [resolved (requiring-resolve var-sym)
+                   value (var-get resolved)]
+                  (when-not (ifn? value)
+                            (throw (ex-info (str "Builtin export is not callable: " var-sym)
+                                            {:kind :grass/invalid-builtin-export
+                                             :export export
+                                             :export-var var-sym
+                                             :reason :not-callable}))))
+             (catch clojure.lang.ExceptionInfo e
+                    (if (= :grass/invalid-builtin-export (:kind (ex-data e)))
+                        (throw e)
+                        (throw (ex-info (str "Failed to resolve builtin export " var-sym)
+                                        {:kind :grass/invalid-builtin-export
+                                         :export export
+                                         :export-var var-sym
+                                         :reason :resolve-failed
+                                         :cause-message (or (.getMessage e)
+                                                            "builtin export resolution failed")}
+                                        e))))
+             (catch Throwable t
+                    (throw (ex-info (str "Failed to resolve builtin export " var-sym)
+                                    {:kind :grass/invalid-builtin-export
+                                     :export export
+                                     :export-var var-sym
+                                     :reason :resolve-failed
+                                     :cause-message (or (.getMessage t)
+                                                        "builtin export resolution failed")}
+                                    t))))))
+
+(defn- validate-builtin-exports!
+       [manifest-data]
+       (doseq [export (:exports manifest-data)]
+              (validate-builtin-export! export))
+       manifest-data)
+
 (defn- tool-entry
        [package-name export]
        {:export/type :tool
@@ -63,7 +108,8 @@
 
 (defn builtin-package-records
       []
-      (let [manifest-data (builtin-manifest)
+      (let [manifest-data (-> (builtin-manifest)
+                              validate-builtin-exports!)
             now (state/now)
             package-record {:package/name "grass.core"
                             :package/version "0.1.0"

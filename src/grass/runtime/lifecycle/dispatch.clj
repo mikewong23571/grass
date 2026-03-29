@@ -2,6 +2,46 @@
     (:require [grass.runtime.lifecycle.hooks :as hooks]
               [grass.runtime.state :as state]))
 
+(defn- unresolved-tool-var-error
+       [tool-entry tool-var]
+       (ex-info (str "Unable to resolve tool var " tool-var)
+                {:kind :grass/unresolved-tool-var
+                 :package (:package/name tool-entry)
+                 :tool-id (:tool/id tool-entry)
+                 :tool-name (:tool/name tool-entry)
+                 :tool-var tool-var
+                 :cause-message nil}))
+
+(defn- resolve-tool-var!
+       [tool-entry tool-var]
+       (try
+        (let [resolved (requiring-resolve tool-var)]
+             (when-not resolved
+                       (throw (unresolved-tool-var-error tool-entry tool-var)))
+             resolved)
+        (catch clojure.lang.ExceptionInfo e
+               (if (= :grass/unresolved-tool-var (:kind (ex-data e)))
+                   (throw e)
+                   (throw (ex-info (str "Error while resolving tool var " tool-var)
+                                   {:kind :grass/tool-resolve-failed
+                                    :package (:package/name tool-entry)
+                                    :tool-id (:tool/id tool-entry)
+                                    :tool-name (:tool/name tool-entry)
+                                    :tool-var tool-var
+                                    :cause-message (or (.getMessage e)
+                                                       "tool resolution failed")}
+                                   e))))
+        (catch Throwable t
+               (throw (ex-info (str "Error while resolving tool var " tool-var)
+                               {:kind :grass/tool-resolve-failed
+                                :package (:package/name tool-entry)
+                                :tool-id (:tool/id tool-entry)
+                                :tool-name (:tool/name tool-entry)
+                                :tool-var tool-var
+                                :cause-message (or (.getMessage t)
+                                                   "tool resolution failed")}
+                               t)))))
+
 (defn resolve-tool-target
       [snapshot {:keys [tool-id tool-name]}]
       (cond
@@ -65,16 +105,7 @@
                           :tool-name (:tool/name tool-entry)
                           :arguments normalized-arguments
                           :session session}
-            resolved (try
-                      (requiring-resolve tool-var)
-                      (catch Throwable _
-                             nil))]
-           (when-not resolved
-                     (throw (ex-info (str "Unable to resolve tool var " tool-var)
-                                     {:kind :grass/unresolved-tool-var
-                                      :tool-id (:tool/id tool-entry)
-                                      :tool-name (:tool/name tool-entry)
-                                      :tool-var tool-var})))
+            resolved (resolve-tool-var! tool-entry tool-var)]
            (hooks/run-hooks! runtime
                              {:hook-point :before-tool-execute
                               :session session

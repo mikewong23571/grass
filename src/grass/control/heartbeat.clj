@@ -1,5 +1,6 @@
 (ns grass.control.heartbeat
-    (:require [codex.app-server :as codex]
+    (:require [clojure.edn :as edn]
+              [codex.app-server :as codex]
               [grass.execution.codex :as grass-codex]
               [grass.execution.tool-defs :as tool-defs]
               [grass.perception.prompt :as prompt]
@@ -36,6 +37,21 @@
                                                              (:tool/name tool-entry))
                                               :arguments (:arguments call)})))))
 
+(defn- serializable-ex-data
+       [throwable]
+       (when-let [data (ex-data throwable)]
+                 (try
+                  (edn/read-string (pr-str data))
+                  (catch Throwable _
+                         {:unprintable-ex-data (str data)}))))
+
+(defn- exception-summary
+       [throwable]
+       (cond-> {:class (.getName (class throwable))
+                :message (or (.getMessage throwable) "heartbeat failed")}
+               (some? (ex-data throwable))
+               (assoc :data (serializable-ex-data throwable))))
+
 (defn- run-codex-turn!
        [{:keys [model client-info developer-instructions user-message dynamic-tools on-server-request]
          :or {model default-model}}]
@@ -58,24 +74,19 @@
                 :or {model default-model
                      user-message "Run one manual heartbeat."
                      max-fragment-chars 12000}}]
-      (let [start-index (count (:events (runtime/runtime-snapshot runtime)))
-            heartbeat-before (:heartbeat (runtime/runtime-snapshot runtime))
+      (let [snapshot-before (runtime/runtime-snapshot runtime)
+            start-event-seq (:event-seq snapshot-before)
             started-at (state/now)
             runner (or run-turn run-codex-turn!)
-            prompt-model* (atom nil)]
+            prompt-model* (atom nil)
+            start-event-payload {:preset (:preset snapshot-before)
+                                 :user-message user-message}]
            (try
-            (state/update-heartbeat!
+            (state/record-heartbeat-start!
              runtime
-             merge
-             (cond-> {:last-started-at started-at}
-                     (contains? #{:idle :stopped} (:status heartbeat-before))
-                     (assoc :status :idle)
-                     (some? interval-ms)
-                     (assoc :interval-ms interval-ms)))
-            (state/append-event! runtime
-                                 :heartbeat-start
-                                 {:preset (:preset (runtime/runtime-snapshot runtime))
-                                  :user-message user-message})
+             {:started-at started-at
+              :interval-ms interval-ms
+              :event-payload start-event-payload})
             (hooks/run-hooks! runtime
                               {:hook-point :heartbeat-start
                                :payload {:preset (:preset (runtime/runtime-snapshot runtime))
@@ -97,26 +108,22 @@
                   final-tool-calls (vec (or (:tool-calls run-result) @tool-calls))
                   final-response (or (:final-response run-result)
                                      (get-in run-result [:result :final-response]))
-                  finished-at (state/now)]
-                 (state/update-heartbeat!
-                  runtime
-                  merge
-                  {:last-finished-at finished-at
-                   :next-run-at next-run-at
-                   :failure-count 0
-                   :last-error nil})
+                  finished-at (state/now)
+                  finish-event-payload {:preset (:preset prompt-model)
+                                        :tool-call-count (count final-tool-calls)}]
                  (append-synthetic-tool-events! runtime registry @tool-calls final-tool-calls)
-                 (state/append-event! runtime
-                                      :heartbeat-finished
-                                      {:preset (:preset prompt-model)
-                                       :tool-call-count (count final-tool-calls)})
+                 (state/record-heartbeat-finished!
+                  runtime
+                  {:finished-at finished-at
+                   :next-run-at next-run-at
+                   :event-payload finish-event-payload})
                  (hooks/run-hooks! runtime
                                    {:hook-point :heartbeat-finished
                                     :payload {:preset (:preset prompt-model)
                                               :tool-call-count (count final-tool-calls)
                                               :final-response final-response}})
                  (let [runtime-state-after (runtime/runtime-snapshot runtime)
-                       events-appended (subvec (vec (:events runtime-state-after)) start-index)]
+                       events-appended (state/events-after-seq runtime-state-after start-event-seq)]
                       {:preset (:preset prompt-model)
                        :prompt-model (dissoc prompt-model :dynamic-tool-definitions)
                        :tool-calls final-tool-calls
@@ -127,27 +134,23 @@
             (catch Throwable t
                    (let [finished-at (state/now)
                          message (or (.getMessage t) "heartbeat failed")
-                         failure-count (inc (get-in (runtime/runtime-snapshot runtime)
-                                                    [:heartbeat :failure-count]
-                                                    0))]
-                        (state/update-heartbeat!
+                         failure (exception-summary t)
+                         failed-preset (or (:preset @prompt-model*)
+                                           (:preset (runtime/runtime-snapshot runtime)))]
+                        (state/record-heartbeat-failed!
                          runtime
-                         merge
-                         {:last-finished-at finished-at
+                         {:finished-at finished-at
                           :next-run-at next-run-at
-                          :failure-count failure-count
-                          :last-error message})
-                        (state/append-event! runtime
-                                             :heartbeat-failed
-                                             {:preset (or (:preset @prompt-model*)
-                                                          (:preset (runtime/runtime-snapshot runtime)))
-                                              :message message})
+                          :last-error message
+                          :event-payload {:preset failed-preset
+                                          :message message
+                                          :failure failure}})
                         (try
                          (hooks/run-hooks! runtime
                                            {:hook-point :heartbeat-failed
-                                            :payload {:preset (or (:preset @prompt-model*)
-                                                                  (:preset (runtime/runtime-snapshot runtime)))
+                                            :payload {:preset failed-preset
                                                       :message message
+                                                      :failure failure
                                                       :error t}})
                          (catch Throwable _
                                 nil))

@@ -28,6 +28,7 @@
         :package/loaded-exports {:tools []
                                  :lenses []
                                  :hook-handlers []}
+        :package/restore-failure nil
         :package/status :created
         :package/last-test nil
         :package/created-at (state/now)
@@ -46,6 +47,12 @@
        [package-state]
        (manifest/export-summary (:package/name package-state)
                                 (:package/manifest package-state)))
+
+(defn- maybe-assoc-restore-failure
+       [response package-state]
+       (cond-> response
+               (:package/restore-failure package-state)
+               (assoc :restore-failure (:package/restore-failure package-state))))
 
 (defn- require-loaded-package-dependencies!
        [snapshot package-name manifest-data]
@@ -200,6 +207,7 @@
                       (-> current-state
                           (assoc-in [:packages package :package/last-test] last-test)
                           (assoc-in [:packages package :package/status] next-status)
+                          (assoc-in [:packages package :package/restore-failure] nil)
                           (assoc-in [:packages package :package/loaded-namespaces] (:loaded-namespaces result))
                           (assoc-in [:packages package :package/loaded-exports] {:tools []
                                                                                  :lenses []
@@ -243,6 +251,7 @@
                        (fn [current-state]
                            (-> current-state
                                (assoc-in [:packages package :package/status] :loaded)
+                               (assoc-in [:packages package :package/restore-failure] nil)
                                (assoc-in [:packages package :package/loaded-namespaces] loaded-namespaces)
                                (assoc-in [:packages package :package/loaded-exports] exports)
                                (assoc-in [:packages package :package/updated-at] (state/now))
@@ -259,13 +268,15 @@
 (defn package-read
       [runtime {:keys [package]}]
       (let [package-state (require-package-state runtime package)]
-           {:package (:package/name package-state)
-            :version (:package/version package-state)
-            :description (:package/description package-state)
-            :status (:package/status package-state)
-            :exports (package-export-summary package-state)
-            :last-test (:package/last-test package-state)
-            :files (sort (keys (:package/files package-state)))}))
+           (maybe-assoc-restore-failure
+            {:package (:package/name package-state)
+             :version (:package/version package-state)
+             :description (:package/description package-state)
+             :status (:package/status package-state)
+             :exports (package-export-summary package-state)
+             :last-test (:package/last-test package-state)
+             :files (sort (keys (:package/files package-state)))}
+            package-state)))
 
 (defn package-search
       ([runtime]
@@ -288,11 +299,13 @@
                                                        searchable-values)))))
                             (sort-by :package/name)
                             (mapv (fn [package-state]
-                                      {:package (:package/name package-state)
-                                       :version (:package/version package-state)
-                                       :description (:package/description package-state)
-                                       :status (:package/status package-state)
-                                       :exports (package-export-summary package-state)})))})))
+                                      (maybe-assoc-restore-failure
+                                       {:package (:package/name package-state)
+                                        :version (:package/version package-state)
+                                        :description (:package/description package-state)
+                                        :status (:package/status package-state)
+                                        :exports (package-export-summary package-state)}
+                                       package-state))))})))
 
 (defn package-list
       [runtime]
@@ -331,9 +344,11 @@
                        vals
                        (sort-by :package/name)
                        (mapv (fn [package-state]
-                                 {:package (:package/name package-state)
-                                  :status (:package/status package-state)
-                                  :version (:package/version package-state)})))
+                                 (maybe-assoc-restore-failure
+                                  {:package (:package/name package-state)
+                                   :status (:package/status package-state)
+                                   :version (:package/version package-state)}
+                                  package-state))))
         :unread-notifications (count (notification/unread-notifications snapshot))
         :hook-point-count (count (:hook-point-registry snapshot))
         :hook-handler-count (reduce + 0 (map count (vals (:hook-handler-registry snapshot))))

@@ -38,6 +38,7 @@
         :lens-registry {}
         :hook-point-registry hook-point-registry
         :hook-handler-registry {}
+        :event-seq 0
         :events []
         :current-package nil
         :preset preset
@@ -56,24 +57,59 @@
       (when-let [persist! (:persist! runtime)]
                 (persist!)))
 
+(defn update-runtime!
+      [runtime f & args]
+      (let [updated-state (apply swap! (:state runtime) f args)]
+           (persist-runtime! runtime)
+           updated-state))
+
 (defn event-record
-      [event-type payload]
-      {:event/ts (now)
+      [event-seq event-type payload]
+      {:event/seq event-seq
+       :event/ts (now)
        :event/type event-type
        :event/payload payload})
 
+(defn trim-events
+      [events]
+      (let [events (vec events)]
+           (if (> (count events) recent-event-limit)
+               (subvec events (- (count events) recent-event-limit))
+               events)))
+
+(defn normalize-events-with-sequence
+      [events persisted-event-seq]
+      (let [{normalized-events :events
+             normalized-event-seq :event-seq}
+            (reduce (fn [{:keys [events event-seq]} event]
+                        (let [assigned-event-seq (or (:event/seq event)
+                                                     (inc event-seq))]
+                             {:events (conj events (assoc event :event/seq assigned-event-seq))
+                              :event-seq (max event-seq assigned-event-seq)}))
+                    {:events []
+                     :event-seq 0}
+                    events)]
+           {:events (trim-events normalized-events)
+            :event-seq (max normalized-event-seq (or persisted-event-seq 0))}))
+
+(defn events-after-seq
+      [snapshot last-event-seq]
+      (->> (:events snapshot)
+           (filter #(> (:event/seq %) (or last-event-seq 0)))
+           vec))
+
+(defn append-event-to-state
+      [current-state event-type payload]
+      (let [next-event-seq (inc (or (:event-seq current-state) 0))
+            event (event-record next-event-seq event-type payload)]
+           (-> current-state
+               (assoc :event-seq next-event-seq)
+               (update :events #(trim-events (conj (vec %) event))))))
+
 (defn append-event!
       [runtime event-type payload]
-      (let [event (event-record event-type payload)]
-           (swap! (:state runtime)
-                  update :events
-                  (fn [events]
-                      (let [updated (conj (vec events) event)]
-                           (if (> (count updated) recent-event-limit)
-                               (subvec updated (- (count updated) recent-event-limit))
-                               updated))))
-           (persist-runtime! runtime)
-           event))
+      (let [updated-state (update-runtime! runtime append-event-to-state event-type payload)]
+           (peek (:events updated-state))))
 
 (defn normalize-heartbeat-state
       [heartbeat]
@@ -81,14 +117,92 @@
 
 (defn update-heartbeat!
       [runtime f & args]
-      (let [updated-state (swap! (:state runtime)
-                                 update
-                                 :heartbeat
-                                 (fn [heartbeat]
-                                     (normalize-heartbeat-state
-                                      (apply f (normalize-heartbeat-state heartbeat) args))))]
-           (persist-runtime! runtime)
+      (let [updated-state (update-runtime! runtime
+                                           update
+                                           :heartbeat
+                                           (fn [heartbeat]
+                                               (normalize-heartbeat-state
+                                                (apply f (normalize-heartbeat-state heartbeat) args))))]
            (:heartbeat updated-state)))
+
+(defn record-heartbeat-start!
+      [runtime {:keys [started-at interval-ms event-payload]}]
+      (update-runtime!
+       runtime
+       (fn [current-state]
+           (let [heartbeat-before (normalize-heartbeat-state (:heartbeat current-state))]
+                (-> current-state
+                    (assoc :heartbeat
+                           (normalize-heartbeat-state
+                            (cond-> (assoc heartbeat-before :last-started-at started-at)
+                                    (contains? #{:idle :stopped} (:status heartbeat-before))
+                                    (assoc :status :idle)
+                                    (some? interval-ms)
+                                    (assoc :interval-ms interval-ms))))
+                    (append-event-to-state :heartbeat-start event-payload))))))
+
+(defn record-heartbeat-finished!
+      [runtime {:keys [finished-at next-run-at event-payload]}]
+      (update-runtime!
+       runtime
+       (fn [current-state]
+           (-> current-state
+               (assoc :heartbeat
+                      (normalize-heartbeat-state
+                       (merge (normalize-heartbeat-state (:heartbeat current-state))
+                              {:last-finished-at finished-at
+                               :next-run-at next-run-at
+                               :failure-count 0
+                               :last-error nil})))
+               (append-event-to-state :heartbeat-finished event-payload)))))
+
+(defn record-heartbeat-failed!
+      [runtime {:keys [finished-at next-run-at last-error event-payload]}]
+      (update-runtime!
+       runtime
+       (fn [current-state]
+           (let [heartbeat-before (normalize-heartbeat-state (:heartbeat current-state))]
+                (-> current-state
+                    (assoc :heartbeat
+                           (normalize-heartbeat-state
+                            (merge heartbeat-before
+                                   {:last-finished-at finished-at
+                                    :next-run-at next-run-at
+                                    :failure-count (inc (:failure-count heartbeat-before))
+                                    :last-error last-error})))
+                    (append-event-to-state :heartbeat-failed event-payload))))))
+
+(defn record-heartbeat-loop-start!
+      [runtime {:keys [interval-ms max-iterations]}]
+      (update-runtime!
+       runtime
+       (fn [current-state]
+           (-> current-state
+               (assoc :heartbeat
+                      (normalize-heartbeat-state
+                       (merge (normalize-heartbeat-state (:heartbeat current-state))
+                              {:status :running
+                               :interval-ms interval-ms
+                               :next-run-at nil
+                               :last-error nil})))
+               (append-event-to-state :heartbeat-loop-started
+                                      {:interval-ms interval-ms
+                                       :max-iterations max-iterations})))))
+
+(defn record-heartbeat-loop-stopped!
+      [runtime {:keys [status iterations reason]}]
+      (update-runtime!
+       runtime
+       (fn [current-state]
+           (-> current-state
+               (assoc :heartbeat
+                      (normalize-heartbeat-state
+                       (merge (normalize-heartbeat-state (:heartbeat current-state))
+                              {:status status
+                               :next-run-at nil})))
+               (append-event-to-state :heartbeat-loop-stopped
+                                      {:iterations iterations
+                                       :reason reason})))))
 
 (defn- assert-unique!
        [registry registry-key value kind payload]

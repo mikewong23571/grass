@@ -1,10 +1,13 @@
 (ns grass.control.heartbeat-test
-    (:require [clojure.string :as str]
+    (:require [clojure.edn :as edn]
+              [clojure.string :as str]
               [clojure.test :refer [deftest is testing]]
               [grass.control.heartbeat :as heartbeat]
               [grass.execution.tool-defs :as tool-defs]
               [grass.perception.prompt :as prompt]
               [grass.runtime :as runtime]
+              [grass.runtime.persistence :as persistence]
+              [grass.runtime.state :as state]
               [grass.runtime.test-support :as support]))
 
 (deftest manual-heartbeat-uses-assembled-prompt-and-preset-scoped-tools
@@ -90,12 +93,17 @@
                       nil
                       (catch clojure.lang.ExceptionInfo error
                              error))
-               heartbeat-state (get-in (runtime/runtime-snapshot host-runtime) [:heartbeat])]
+               heartbeat-state (get-in (runtime/runtime-snapshot host-runtime) [:heartbeat])
+               failed-event (last (:events (runtime/runtime-snapshot host-runtime)))]
               (is (= "boom" (.getMessage error)))
               (is (= 1 (:failure-count heartbeat-state)))
               (is (= "boom" (:last-error heartbeat-state)))
               (is (string? (:last-started-at heartbeat-state)))
               (is (string? (:last-finished-at heartbeat-state)))
+              (is (= {:class "clojure.lang.ExceptionInfo"
+                      :message "boom"
+                      :data {:kind :test/boom}}
+                     (get-in failed-event [:event/payload :failure])))
               (is (= [:heartbeat-start :heartbeat-failed]
                      (->> (:events (runtime/runtime-snapshot host-runtime))
                           (take-last 2)
@@ -153,6 +161,34 @@
                    (is (= :demo/runner-boom (:kind (ex-data error))))
                    (is (= [:heartbeat-start :heartbeat-failed :hook-failed]
                           event-types)))))
+
+(deftest heartbeat-events-appended-survive-buffer-truncation-and-legacy-restore
+         (let [host-runtime (support/temp-runtime)
+               workspace-dir (:workspace-dir host-runtime)
+               run-heartbeat (fn [rt]
+                                 (heartbeat/run-heartbeat!
+                                  rt
+                                  {:run-turn (fn [_] {:final-response "ok"})}))]
+              (doseq [i (range 200)]
+                     (state/append-event! host-runtime :seed {:i i}))
+              (let [result (run-heartbeat host-runtime)]
+                   (is (= [:heartbeat-start :heartbeat-finished]
+                          (mapv :event/type (:events-appended result))))
+                   (is (every? some? (map :event/seq (:events-appended result)))))
+              (let [snapshot-path (persistence/snapshot-file workspace-dir)
+                    persisted-snapshot (edn/read-string (slurp snapshot-path))
+                    legacy-snapshot (-> persisted-snapshot
+                                        (update :state dissoc :event-seq)
+                                        (update :events (fn [events]
+                                                            (mapv #(dissoc % :event/seq) events))))]
+                   (spit snapshot-path (pr-str legacy-snapshot)))
+              (let [restored-runtime (runtime/create-runtime {:workspace-dir workspace-dir})
+                    result (run-heartbeat restored-runtime)]
+                   (is (= [:heartbeat-start :heartbeat-finished]
+                          (mapv :event/type (:events-appended result))))
+                   (is (every? some? (map :event/seq (:events-appended result))))
+                   (is (> (get-in result [:runtime-state-after :event-seq])
+                          200)))))
 
 (deftest transport-tool-names-are-stable-and-unique
          (let [host-runtime (support/temp-runtime)

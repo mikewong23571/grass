@@ -5,6 +5,15 @@
               [grass.runtime.state :as state]
               [grass.runtime.test-runner :as test-runner]))
 
+(defn- unresolved-export-error
+       [package-name var-sym export]
+       (ex-info (str "Unable to resolve export var " var-sym)
+                {:kind :grass/unresolved-export
+                 :package package-name
+                 :export export
+                 :export-var var-sym
+                 :cause-message nil}))
+
 (defn load-package-entry!
       [runtime package-name manifest package-state]
       (let [version (:version manifest)
@@ -26,20 +35,36 @@
            {:loaded-namespaces current-declared-namespaces}))
 
 (defn- resolve-var!
-       [var-sym export]
-       (let [resolved (try
-                       (requiring-resolve var-sym)
-                       (catch Throwable _
-                              nil))]
-            (when-not resolved
-                      (throw (ex-info (str "Unable to resolve export var " var-sym)
-                                      {:kind :grass/unresolved-export
-                                       :export export})))
-            resolved))
+       [package-name var-sym export]
+       (try
+        (let [resolved (requiring-resolve var-sym)]
+             (when-not resolved
+                       (throw (unresolved-export-error package-name var-sym export)))
+             resolved)
+        (catch clojure.lang.ExceptionInfo e
+               (if (= :grass/unresolved-export (:kind (ex-data e)))
+                   (throw e)
+                   (throw (ex-info (str "Error while resolving export var " var-sym)
+                                   {:kind :grass/export-resolve-failed
+                                    :package package-name
+                                    :export export
+                                    :export-var var-sym
+                                    :cause-message (or (.getMessage e)
+                                                       "export resolution failed")}
+                                   e))))
+        (catch Throwable t
+               (throw (ex-info (str "Error while resolving export var " var-sym)
+                               {:kind :grass/export-resolve-failed
+                                :package package-name
+                                :export export
+                                :export-var var-sym
+                                :cause-message (or (.getMessage t)
+                                                   "export resolution failed")}
+                               t)))))
 
 (defn- resolve-tool-export
        [package-name export]
-       (let [resolved (resolve-var! (:var export) export)
+       (let [resolved (resolve-var! package-name (:var export) export)
              value (var-get resolved)]
             (when-not (ifn? value)
                       (throw (ex-info (str "Export var is not callable: " (:var export))
@@ -55,7 +80,7 @@
 
 (defn- resolve-lens-export
        [package-name export]
-       (resolve-var! (:var export) export)
+       (resolve-var! package-name (:var export) export)
        {:export/type :lens
         :package/name package-name
         :lens/name (:name export)
@@ -65,7 +90,7 @@
 (defn- resolve-hook-handler-export
        [snapshot package-name export]
        (hooks/validate-hook-point! snapshot package-name (:hook-point export))
-       (resolve-var! (:var export) export)
+       (resolve-var! package-name (:var export) export)
        {:export/type :hook-handler
         :package/name package-name
         :hook-handler/export-name (:name export)
