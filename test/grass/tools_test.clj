@@ -1,10 +1,11 @@
 (ns grass.tools-test
   (:require [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
+            [grass.runtime :as runtime]
             [grass.tools :as sut]))
 
 (deftest register-tools-rejects-duplicate-names
-  (let [tool {:name "tool-create"
+  (let [tool {:name "package-create"
               :description "demo"
               :input-schema {:type "object"}
               :handler identity}]
@@ -14,82 +15,76 @@
          (sut/register-tools [tool tool])))))
 
 (deftest meta-tool-registry-builds-wire-friendly-definitions
-  (let [registry (sut/exposed-tool-registry (sut/create-runtime))]
-    (is (= ["tool-call" "tool-create" "tool-search"]
+  (let [registry (sut/exposed-tool-registry (sut/create-runtime {:workspace-dir (.toString (java.nio.file.Files/createTempDirectory "grass-tools-test" (make-array java.nio.file.attribute.FileAttribute 0)))}))]
+    (is (= ["package-create" "package-load" "package-search" "package-test" "tool-call" "tool-create"]
            (sort (map :name (:tool-definitions registry)))))
-    (is (contains? (:tools-by-name registry) "tool-create"))))
+    (is (contains? (:tools-by-name registry) "package-create"))))
 
 (deftest normalize-dynamic-tool-request-supports-current-wire-shape
   (is (= {:request-id "rpc-1"
           :tool-call-id "call-1"
-          :name "tool-create"
-          :arguments {:name "adder"}
+          :name "package-create"
+          :arguments {:files {"package.edn" "{}"}}
           :thread-id "thread-1"
           :turn-id "turn-1"}
          (sut/normalize-dynamic-tool-request
           {:id "rpc-1"
            :method "item/tool/call"
            :params {:call-id "call-1"
-                    :tool "tool-create"
-                    :arguments {:name "adder"}
+                    :tool "package-create"
+                    :arguments {:files {"package.edn" "{}"}}
                     :thread-id "thread-1"
                     :turn-id "turn-1"}}))))
 
-(deftest create-call-and-search-close-the-loop
-  (let [runtime (sut/create-runtime)
-        created (sut/create-tool!
-                 runtime
-                 {:name "adder"
-                  :description "Adds two numbers"
-                  :input-schema {:type "object"}
-                  :source "(fn [ctx {:keys [a b]}] (+ a b))"})]
-    (is (= "adder" (:name created)))
-    (is (= 3 (sut/call-tool runtime {:name "adder"
-                                     :arguments {:a 1 :b 2}})))
-    (is (= ["adder"]
-           (mapv :name (:tools (sut/search-tools runtime "add")))))))
+(deftest dispatch-tool-call-normalizes-meta-tool-arguments
+  (let [host-runtime (sut/create-runtime {:workspace-dir (.toString (java.nio.file.Files/createTempDirectory "grass-normalize-test" (make-array java.nio.file.attribute.FileAttribute 0)))})
+        registry (sut/exposed-tool-registry host-runtime)
+        create-response (sut/dispatch-tool-call
+                         registry
+                         {:name "tool-create"
+                          :arguments {:name "adder"
+                                      :description "Adds two numbers"
+                                      :inputSchema {:type "object"}
+                                      :source "(fn [ctx {:keys [a b]}] (+ a b))"}})]
+    (is (= true (:success create-response)))
+    (runtime/package-test! host-runtime {:package "tool.adder"})
+    (runtime/package-load! host-runtime {:package "tool.adder"})
+    (is (= "9"
+           (get-in (sut/dispatch-tool-call
+                    registry
+                    {:name "tool-call"
+                     :arguments {:toolName "adder"
+                                 :arguments {:a 4 :b 5}}})
+                   [:content-items 0 :text])))))
 
-(deftest created-tools-can-call-other-created-tools
-  (let [runtime (sut/create-runtime)]
-    (sut/create-tool!
-     runtime
-     {:name "adder"
-      :description "Adds two numbers"
-      :input-schema {:type "object"}
-      :source "(fn [ctx {:keys [a b]}] (+ a b))"})
-    (sut/create-tool!
-     runtime
-     {:name "double-add"
-      :description "Adds two numbers and doubles the result"
-      :input-schema {:type "object"}
-      :source "(fn [ctx {:keys [a b]}] (* 2 ((:call-tool ctx) \"adder\" {:a a :b b})))"})
-    (is (= 14
-           (sut/call-tool runtime {:name "double-add"
-                                   :arguments {:a 3 :b 4}})))))
-
-(deftest dispatch-tool-call-wraps-success-and-failure
-  (let [runtime (sut/create-runtime)
-        registry (sut/exposed-tool-registry runtime)]
-    (testing "meta tool create success"
-      (let [response (sut/dispatch-tool-call
-                      registry
-                      {:name "tool-create"
-                       :arguments {:name "adder"
-                                   :description "Adds two numbers"
-                                   :input-schema {:type "object"}
-                                   :source "(fn [ctx {:keys [a b]}] (+ a b))"}})
-            payload (edn/read-string (get-in response [:content-items 0 :text]))]
-        (is (= true (:success response)))
-        (is (= {:name "adder"
-                :description "Adds two numbers"
-                :input-schema {:type "object"}
-                :source "(fn [ctx {:keys [a b]}] (+ a b))"
-                :kind :user
-                :created true}
-               (dissoc payload :created-at)))))
+(deftest dispatch-tool-call-wraps-package-create-and-errors
+  (let [host-runtime (sut/create-runtime {:workspace-dir (.toString (java.nio.file.Files/createTempDirectory "grass-dispatch-test" (make-array java.nio.file.attribute.FileAttribute 0)))})
+        registry (sut/exposed-tool-registry host-runtime)
+        response (sut/dispatch-tool-call
+                  registry
+                  {:name "tool-create"
+                   :arguments {:name "adder"
+                               :description "Adds two numbers"
+                               :input-schema {:type "object"}
+                               :source "(fn [ctx {:keys [a b]}] (+ a b))"}})
+        payload (edn/read-string (get-in response [:content-items 0 :text]))]
+    (testing "tool-create sugar returns a package-create result"
+      (is (= true (:success response)))
+      (is (= "tool.adder" (:package payload)))
+      (is (= true (:created payload))))
     (testing "unknown meta tool"
       (is (= {:success false
               :content-items [{:type "inputText"
                                :text "Unknown dynamic tool: missing"}]}
              (sut/dispatch-tool-call registry {:name "missing"
-                                              :arguments {}}))))))
+                                              :arguments {}}))))
+    (testing "created package can be loaded through runtime"
+      (is (= {:package "tool.adder"
+              :passed true
+              :summary {:test 1 :pass 1 :fail 0 :error 0}
+              :output ""}
+             (runtime/package-test! host-runtime {:package "tool.adder"})))
+      (is (= {:package "tool.adder"
+              :loaded true
+              :exports ["adder"]}
+             (runtime/package-load! host-runtime {:package "tool.adder"}))))))

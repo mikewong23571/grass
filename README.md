@@ -5,9 +5,9 @@ Minimal Clojure runtime demo for Codex dynamic tools.
 This app:
 
 - starts `codex app-server` through the Clojure `codex-sdk`
-- exposes three fixed meta-tools: `tool-create`, `tool-call`, and `tool-search`
-- stores created tools inside the Clojure runtime
-- runs one prompt that makes Codex create a tool and then call it
+- exposes fixed meta-tools for package lifecycle and tool invocation
+- stores created packages inside the Clojure runtime workspace
+- runs one prompt that makes Codex create, test, load, and call a package export
 - prints the tool-call trace and the final assistant response
 
 ## Prerequisites
@@ -28,18 +28,23 @@ The transport, thread lifecycle, and turn lifecycle still go through the SDK.
 
 Codex only sees the fixed meta-tools.
 
-Created tools are stored in the host Clojure runtime and are invoked through
-`tool-call`, not as newly registered top-level Codex tools. That keeps the POC
-simple while still proving the full create -> call loop.
+The current POC is package-first, not function-first. Codex can drive:
 
-The current `tool-create` accepts source strings that evaluate to:
+- `package-create`
+- `package-test`
+- `package-load`
+- `tool-call`
+- `package-search`
 
-```clojure
-(fn [ctx args] ...)
-```
+`tool-create` still exists as compatibility sugar, but it creates a single-tool
+package internally.
 
-`ctx` includes host callbacks for nested tool usage, so created tools can call
-other created tools.
+Runtime-created tools are invoked through `tool-call`, not re-registered as new
+top-level Codex tools. This keeps the Codex-visible surface fixed while letting
+the runtime evolve packages freely.
+
+Each loaded tool still receives a runtime context, so package exports can call
+other loaded tools or package lifecycle functions from inside Clojure.
 
 ## Run The Demo
 
@@ -50,9 +55,12 @@ clojure -M:demo
 Expected output shape:
 
 ```text
-Tool tool-create {...} -> {...}
-Tool tool-call {:name "adder", :arguments {:a 1, :b 2}} -> 3
-Stored tools: ["adder"]
+Tool package-create {...} -> {...}
+Tool package-test {:package "demo.adder"} -> {...}
+Tool package-load {:package "demo.adder"} -> {...}
+Tool tool-call {:tool-name "adder", :arguments {:a 1, :b 2}} -> 3
+Loaded packages: ("demo.adder")
+Exported tools: ("adder")
 3
 ```
 
@@ -73,16 +81,18 @@ The automated tests cover:
 - meta-tool registry shape
 - duplicate top-level tool-name rejection
 - dynamic-tool request normalization
-- create -> call -> search behavior for runtime tools
-- nested tool calls between created tools
+- package create -> test -> load -> call -> search behavior
+- package-load requiring a successful package-test
+- nested tool calls between loaded package exports
 - successful and failed dynamic-tool dispatch
 - SDK compatibility handling for the current `item/tool/call` request shape
 - initialize response backfill behavior
 
 ## Code Shape
 
-- [src/grass/grass.clj](/Users/mike/projs/main/grass/src/grass/grass.clj) contains the CLI entrypoint and the create -> call demo flow
-- [src/grass/tools.clj](/Users/mike/projs/main/grass/src/grass/tools.clj) contains the host-side tool store, compiler, service layer, and Codex-visible meta-tools
+- [src/grass/grass.clj](/Users/mike/projs/main/grass/src/grass/grass.clj) contains the CLI entrypoint and the real Codex demo flow
+- [src/grass/runtime.clj](/Users/mike/projs/main/grass/src/grass/runtime.clj) contains the package-first runtime, package registry, test/load flow, and exported tool invocation
+- [src/grass/tools.clj](/Users/mike/projs/main/grass/src/grass/tools.clj) contains the Codex-visible meta-tools and request normalization layer
 - [src/grass/codex.clj](/Users/mike/projs/main/grass/src/grass/codex.clj) contains the SDK compatibility wrapper
 
 ## Design Doc

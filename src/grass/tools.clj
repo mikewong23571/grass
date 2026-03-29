@@ -1,7 +1,6 @@
 (ns grass.tools
-  (:require [clojure.string :as str]))
-
-(declare create-tool! call-tool search-tools)
+  (:require [clojure.string :as str]
+            [grass.runtime :as runtime]))
 
 (defn- duplicate-names
   [tool-definitions]
@@ -66,115 +65,131 @@
      :turn-id (:turn-id params)}))
 
 (defn create-runtime
-  []
-  {:tool-store (atom {})})
+  ([] (runtime/create-runtime))
+  ([opts] (runtime/create-runtime opts)))
 
-(defn- compile-tool-source
-  [source]
-  (let [form (read-string source)
-        compiled (eval form)]
-    (when-not (ifn? compiled)
-      (throw (ex-info "Tool source must evaluate to a function"
-                      {:kind :grass/invalid-tool-source
-                       :source source})))
-    compiled))
+(defn- arg-value
+  [arguments & candidates]
+  (some (fn [candidate]
+          (or (get arguments candidate)
+              (when (keyword? candidate)
+                (get arguments (name candidate)))
+              (when (string? candidate)
+                (get arguments (keyword candidate)))))
+        candidates))
 
-(defn- tool-manifest
-  [tool]
-  (select-keys tool [:name :description :input-schema :source :kind :created-at]))
+(defn- normalize-meta-tool-arguments
+  [tool-name arguments]
+  (case tool-name
+    "package-create"
+    {:files (or (arg-value arguments :files "files") {})}
 
-(defn- tool-context
-  [runtime]
-  {:registry (:tool-store runtime)
-   :create-tool! #(create-tool! runtime %)
-   :call-tool (fn [name arguments]
-                (call-tool runtime {:name name :arguments arguments}))
-   :search-tools #(search-tools runtime %)})
+    "package-test"
+    {:package (arg-value arguments :package "package" :package-name "package-name" :packageName "packageName")}
 
-(defn create-tool!
-  [runtime {:keys [name description input-schema source] :as spec}]
-  (when (str/blank? (or name ""))
-    (throw (ex-info "tool-create requires a non-empty name"
-                    {:kind :grass/invalid-tool-spec
-                     :spec spec})))
-  (when (str/blank? (or description ""))
-    (throw (ex-info "tool-create requires a non-empty description"
-                    {:kind :grass/invalid-tool-spec
-                     :spec spec})))
-  (when-not (map? input-schema)
-    (throw (ex-info "tool-create requires an input-schema map"
-                    {:kind :grass/invalid-tool-spec
-                     :spec spec})))
-  (when (str/blank? (or source ""))
-    (throw (ex-info "tool-create requires source code"
-                    {:kind :grass/invalid-tool-spec
-                     :spec spec})))
-  (let [compiled (compile-tool-source source)
-        created-at (.toString (java.time.Instant/now))
-        tool {:name name
+    "package-load"
+    {:package (arg-value arguments :package "package" :package-name "package-name" :packageName "packageName")}
+
+    "tool-call"
+    {:tool-name (arg-value arguments :tool-name "tool-name" :toolName "toolName" :name "name")
+     :arguments (or (arg-value arguments :arguments "arguments") {})}
+
+    "package-search"
+    {:query (arg-value arguments :query "query")}
+
+    "tool-create"
+    {:name (arg-value arguments :name "name")
+     :description (arg-value arguments :description "description")
+     :input-schema (arg-value arguments :input-schema "input-schema" :inputSchema "inputSchema")
+     :source (arg-value arguments :source "source")}
+
+    arguments))
+
+(defn- single-tool-package-files
+  [{:keys [name description input-schema source]}]
+  (let [package-name (str "tool." name)
+        ns-name (symbol (str "grass.runtime.generated." name))
+        ns-file (str "src/" (str/replace (str ns-name) "." "/") ".clj")
+        test-ns (symbol (str ns-name "-test"))
+        test-file (str "test/" (str/replace (str test-ns) "." "/") ".clj")]
+    {"package.edn"
+     (pr-str {:name package-name
+              :version "0.1.0"
               :description description
-              :input-schema input-schema
-              :source source
-              :fn compiled
-              :kind :user
-              :created-at created-at}]
-    (when (contains? @(:tool-store runtime) name)
-      (throw (ex-info (str "Tool already exists: " name)
-                      {:kind :grass/tool-already-exists
-                       :name name})))
-    (swap! (:tool-store runtime) assoc name tool)
-    (assoc (tool-manifest tool) :created true)))
+              :entry {:ns ns-name
+                      :files [ns-file]}
+              :tests {:namespaces [test-ns]
+                      :files [test-file]}
+              :exports [{:tool-name name
+                         :var (symbol (str ns-name) (str name "-tool"))
+                         :description description
+                         :input-schema input-schema}]})
+     ns-file
+     (str "(ns " ns-name ")\n\n"
+          "(def " name "-tool\n"
+          "  " source ")\n")
+     test-file
+     (str "(ns " test-ns "\n"
+          "  (:require [clojure.test :refer [deftest is]]\n"
+          "            [" ns-name " :as sut]))\n\n"
+          "(deftest generated-tool-loads\n"
+          "  (is (ifn? sut/" name "-tool)))\n")}))
 
-(defn call-tool
-  [runtime {:keys [name arguments]}]
-  (let [tool (get @(:tool-store runtime) name)]
-    (when-not tool
-      (throw (ex-info (str "Unknown tool: " name)
-                      {:kind :grass/unknown-tool
-                       :name name})))
-    ((:fn tool) (tool-context runtime) (or arguments {}))))
-
-(defn search-tools
-  ([runtime]
-   (search-tools runtime nil))
-  ([runtime query]
-   (let [needle (some-> query str/lower-case)]
-     {:tools (->> @(:tool-store runtime)
-                  vals
-                  (filter (fn [{:keys [name description source]}]
-                            (or (nil? needle)
-                                (str/includes? (str/lower-case (or name "")) needle)
-                                (str/includes? (str/lower-case (or description "")) needle)
-                                (str/includes? (str/lower-case (or source "")) needle))))
-                  (sort-by :name)
-                  (mapv tool-manifest))})))
+(defn tool-create!
+  [runtime {:keys [name description input-schema source]}]
+  (runtime/package-create! runtime {:files (single-tool-package-files {:name name
+                                                                       :description description
+                                                                       :input-schema input-schema
+                                                                       :source source})}))
 
 (defn meta-tool-definitions
   [runtime]
-  [{:name "tool-create"
-    :description "Create a new host-side tool. Source must evaluate to a Clojure function with signature (fn [ctx args] ...)."
+  [{:name "package-create"
+    :description "Create or overwrite a package by writing files into the runtime workspace. files must contain package.edn."
+    :input-schema {:type "object"
+                   :properties {:files {:type "object"
+                                        :additionalProperties {:type "string"}}}
+                   :required ["files"]
+                   :additionalProperties false}
+    :handler #(runtime/package-create! runtime %)}
+   {:name "package-test"
+    :description "Run tests for a package already stored in the runtime."
+    :input-schema {:type "object"
+                   :properties {:package {:type "string"}}
+                   :required ["package"]
+                   :additionalProperties false}
+    :handler #(runtime/package-test! runtime %)}
+   {:name "package-load"
+    :description "Load a package into the current runtime and rebuild the exported tool index."
+    :input-schema {:type "object"
+                   :properties {:package {:type "string"}}
+                   :required ["package"]
+                   :additionalProperties false}
+    :handler #(runtime/package-load! runtime %)}
+   {:name "tool-call"
+    :description "Call an exported tool from a loaded package."
+    :input-schema {:type "object"
+                   :properties {:tool-name {:type "string"}
+                                :arguments {:type "object"}}
+                   :required ["tool-name"]
+                   :additionalProperties false}
+    :handler #(runtime/tool-call runtime %)}
+   {:name "package-search"
+    :description "Search runtime packages and their exported tools."
+    :input-schema {:type "object"
+                   :properties {:query {:type "string"}}
+                   :additionalProperties false}
+    :handler #(runtime/package-search runtime (:query %))}
+   {:name "tool-create"
+    :description "Compatibility sugar that creates a single-tool package from one function source string."
     :input-schema {:type "object"
                    :properties {:name {:type "string"}
                                 :description {:type "string"}
                                 :input-schema {:type "object"}
                                 :source {:type "string"}}
-                   :required ["name" "description" "inputSchema" "source"]
+                   :required ["name" "description" "input-schema" "source"]
                    :additionalProperties false}
-    :handler #(create-tool! runtime %)}
-   {:name "tool-call"
-    :description "Call a previously created host-side tool by name."
-    :input-schema {:type "object"
-                   :properties {:name {:type "string"}
-                                :arguments {:type "object"}}
-                   :required ["name"]
-                   :additionalProperties false}
-    :handler #(call-tool runtime %)}
-   {:name "tool-search"
-    :description "Search host-side tools by name, description, or source."
-    :input-schema {:type "object"
-                   :properties {:query {:type "string"}}
-                   :additionalProperties false}
-    :handler #(search-tools runtime (:query %))}])
+    :handler #(tool-create! runtime %)}])
 
 (defn exposed-tool-registry
   [runtime]
@@ -182,10 +197,12 @@
 
 (defn dispatch-tool-call
   [registry request]
-  (if-let [tool (get-in registry [:tools-by-name (:name request)])]
+  (let [tool-name (:name request)
+        arguments (normalize-meta-tool-arguments tool-name (:arguments request))]
+    (if-let [tool (get-in registry [:tools-by-name tool-name])]
     (try
-      (coerce-tool-response ((:handler tool) (:arguments request)))
+        (coerce-tool-response ((:handler tool) arguments))
       (catch Throwable t
         (failure-response (or (.getMessage t)
-                              (str "Dynamic tool " (:name request) " failed")))))
-    (failure-response (str "Unknown dynamic tool: " (:name request)))))
+                              (str "Dynamic tool " tool-name " failed")))))
+      (failure-response (str "Unknown dynamic tool: " tool-name)))))

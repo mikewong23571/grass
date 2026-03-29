@@ -3,29 +3,66 @@
   (:require [clojure.string :as str]
             [codex.app-server :as codex]
             [grass.codex :as grass-codex]
+            [grass.runtime :as runtime]
             [grass.tools :as tools]))
 
 (def default-model "gpt-5.4")
 
 (def register-tools tools/register-tools)
 
+(defn- demo-package-files
+  []
+  (let [package-name "demo.adder"
+        entry-ns 'grass.demo.adder
+        test-ns 'grass.demo.adder-test
+        entry-file "src/grass/demo/adder.clj"
+        test-file "test/grass/demo/adder_test.clj"]
+    {"package.edn"
+     (pr-str {:name package-name
+              :version "0.1.0"
+              :description "Adder demo package"
+              :entry {:ns entry-ns
+                      :files [entry-file]}
+              :tests {:namespaces [test-ns]
+                      :files [test-file]}
+              :exports [{:tool-name "adder"
+                         :var 'grass.demo.adder/adder-tool
+                         :description "Add two integers"
+                         :input-schema {:type "object"
+                                        :properties {:a {:type "number"}
+                                                     :b {:type "number"}}
+                                        :required ["a" "b"]
+                                        :additionalProperties false}}]})
+     entry-file
+     (str "(ns grass.demo.adder)\n\n"
+          "(defn adder-tool [ctx {:keys [a b]}]\n"
+          "  (+ a b))\n")
+     test-file
+     (str "(ns grass.demo.adder-test\n"
+          "  (:require [clojure.test :refer [deftest is]]\n"
+          "            [grass.demo.adder :as sut]))\n\n"
+          "(deftest adder-works\n"
+          "  (is (= 3 (sut/adder-tool nil {:a 1 :b 2}))))\n")}))
+
 (defn- demo-prompt
   [lhs rhs]
   (str
-   "You have three tools available: tool-create, tool-call, and tool-search. "
-   "First use tool-create to create a tool named adder with source "
-   (pr-str "(fn [ctx {:keys [a b]}] (+ a b))")
-   " and input-schema "
-   (pr-str {:type "object"
-            :properties {:a {:type "number"}
-                         :b {:type "number"}}
-            :required ["a" "b"]
-            :additionalProperties false})
+   "Execute this exact sequence with no commentary and no extra planning. "
+   "1. Call package-create with files exactly equal to "
+   (pr-str (demo-package-files))
    ". "
-   "After creation, do not expect adder to appear as a top-level tool. "
-   "Invoke it through tool-call with arguments "
+   "2. Call package-test for package "
+   (pr-str "demo.adder")
+   ". "
+   "3. Call package-load for package "
+   (pr-str "demo.adder")
+   ". "
+   "4. Call tool-call using tool-name "
+   (pr-str "adder")
+   " and arguments "
    (pr-str {:a lhs :b rhs})
-   ". Reply with exactly the numeric result and nothing else."))
+   ". "
+   "After those four tool calls, reply with exactly the numeric result and nothing else."))
 
 (defn- on-server-request
   [registry tool-calls request]
@@ -45,8 +82,8 @@
      :or {lhs 1
           rhs 2
           model default-model}}]
-   (let [runtime (tools/create-runtime)
-         registry (tools/exposed-tool-registry runtime)
+   (let [host-runtime (tools/create-runtime)
+         registry (tools/exposed-tool-registry host-runtime)
          tool-calls (atom [])]
      (grass-codex/install-sdk-compat!)
      (codex/with-client [raw-client {:on-server-request #(on-server-request registry tool-calls %)}]
@@ -56,12 +93,22 @@
              thread (codex/thread-start
                      client
                      {:model model
-                      :developer-instructions "tool-create persists host-side tools in the Clojure runtime. Newly created tools must be invoked through tool-call."
+                      :developer-instructions "Immediately execute the requested tool sequence. Do not ask clarifying questions. Do not explain your plan. Prefer tool calls over prose."
                       :dynamic-tools (:tool-definitions registry)})
              prompt (demo-prompt lhs rhs)
-             result (codex/run-turn thread prompt)]
-         (when-not (some #(= "tool-create" (:name %)) @tool-calls)
-           (throw (ex-info "Codex did not invoke tool-create"
+             result (codex/run-turn thread prompt {:effort "low"})]
+         (when-not (some #(= "package-create" (:name %)) @tool-calls)
+           (throw (ex-info "Codex did not invoke package-create"
+                           {:kind :grass/tool-not-invoked
+                            :prompt prompt
+                            :result result})))
+         (when-not (some #(= "package-test" (:name %)) @tool-calls)
+           (throw (ex-info "Codex did not invoke package-test"
+                           {:kind :grass/tool-not-invoked
+                            :prompt prompt
+                            :result result})))
+         (when-not (some #(= "package-load" (:name %)) @tool-calls)
+           (throw (ex-info "Codex did not invoke package-load"
                            {:kind :grass/tool-not-invoked
                             :prompt prompt
                             :result result})))
@@ -72,7 +119,7 @@
                             :result result})))
          {:prompt prompt
           :tool-calls @tool-calls
-          :stored-tools (tools/search-tools runtime nil)
+          :runtime-state (runtime/runtime-snapshot host-runtime)
           :final-response (:final-response result)
           :result result})))))
 
@@ -110,11 +157,14 @@
   [& args]
   (try
     (let [{:keys [lhs rhs model]} (parse-cli-args args)
-          {:keys [tool-calls final-response stored-tools]} (run-demo {:lhs lhs :rhs rhs :model model})]
+          {:keys [tool-calls final-response runtime-state]} (run-demo {:lhs lhs :rhs rhs :model model})]
       (doseq [call tool-calls]
         (println (str "Tool " (:name call) " " (pr-str (:arguments call)) " -> "
                       (get-in call [:response :content-items 0 :text]))))
-      (println (str "Stored tools: " (pr-str (mapv :name (:tools stored-tools)))))
+      (println (str "Loaded packages: "
+                    (pr-str (sort (keys (:packages runtime-state))))))
+      (println (str "Exported tools: "
+                    (pr-str (sort (keys (:tool-index runtime-state))))))
       (println final-response))
     (catch Throwable t
       (binding [*out* *err*]

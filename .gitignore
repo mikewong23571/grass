@@ -1,4 +1,5 @@
 .clj-kondo/
+.grass-runtime/
 .lsp/
 .calva/output-window/
 .calva/repl.calva-repl
