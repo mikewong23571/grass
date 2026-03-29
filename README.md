@@ -88,3 +88,4 @@ The automated tests cover:
 ## Design Doc
 
 - [doc/llm-tool-runtime-design.md](/Users/mike/projs/main/grass/doc/llm-tool-runtime-design.md) describes the package-first runtime direction for LLM-created tools
+- [doc/llm-tool-runtime-architecture.md](/Users/mike/projs/main/grass/doc/llm-tool-runtime-architecture.md) expands that direction into an implementation-guiding architecture
