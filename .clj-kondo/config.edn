@@ -1,0 +1,14 @@
+{:linters
+ {:unused-binding
+  {:exclude-patterns ["^_"]}
+  :consistent-alias
+  {:aliases {edn "clojure.edn"
+             io "clojure.java.io"
+             str "clojure.string"
+             t "clojure.test"
+             codex "codex.app-server"
+             runtime "grass.runtime"
+             tools "grass.tools"
+             grass-codex "grass.codex"}}}
+ :lint-as
+ {codex.app-server/with-client clojure.core/with-open}}

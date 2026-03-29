@@ -2,6 +2,14 @@
 
 Version: v0.1 (design doc)
 
+这是一份更早阶段、偏实现导向的 package-first 架构稿，主要对应 v1/POC。
+
+如果你要看当前版本，优先读：
+
+- [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-mvp.md)
+- [grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-design.md)
+- [grass-runtime-v2-architecture-proposed.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-architecture-proposed.md)
+
 This document expands on `doc/llm-tool-runtime-design.md` and is intended to be implementation-guiding.
 
 ## 1. Goals And Non-Goals
@@ -369,4 +377,3 @@ Example meta-tool response item (host -> Codex):
 5. Implement test runner using manifest `:tests.files` and `:tests.namespaces`.
 6. Update demo prompt to force the full `package-create -> package-test -> package-load -> tool-call` loop.
 7. Add non-Codex integration tests that run the loop purely inside Clojure.
-

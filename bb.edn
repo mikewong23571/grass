@@ -1,0 +1,14 @@
+{:tasks
+ {format {:doc "Rewrite Clojure source files with cljfmt"
+          :task (shell "clojure -X:fmt fix")}
+  format:check {:doc "Fail if cljfmt would change any source file"
+                :task (shell "clojure -X:fmt check")}
+  lint {:doc "Run clj-kondo against source, tests, and deps.edn"
+        :task (shell "clojure -M:lint")}
+  test {:doc "Run the test suite"
+        :task (shell "clojure -M:test")}
+  check {:doc "Run the local verification gate"
+         :task (do
+                 (run 'format:check)
+                 (run 'lint)
+                 (run 'test))}}}

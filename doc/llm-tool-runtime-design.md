@@ -1,5 +1,13 @@
 # LLM Tool Runtime Design
 
+这是一份更早阶段的 `package-first runtime` 设计稿，主要对应 v1/POC 思路。
+
+如果你要看当前结论，优先读：
+
+- [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-mvp.md)
+- [grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-design.md)
+- [grass-runtime-v2-architecture-proposed.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-architecture-proposed.md)
+
 ## Summary
 
 目标不是继续做一个“把函数塞进 map 里再 dispatch”的工具表，而是把 `grass` 设计成一个面向 LLM 的可编程运行时。

@@ -76,6 +76,30 @@ clojure -M:demo --lhs 7 --rhs 8 --model gpt-5.4
 clojure -M:test
 ```
 
+## Lint And Format
+
+```bash
+clojure -M:lint
+clojure -M:lint-kondo
+clojure -X:fmt check
+clojure -X:fmt fix
+```
+
+- `clojure -M:lint` runs `grass.lint-runner`, which wraps `clj-kondo` output and prints a suggested fix under each reported issue.
+- `clojure -M:lint` also enforces two project-level structural rules:
+  - namespace files in `src/` and `test/` must stay at or below `400` lines
+  - directories under `src/`, `test/`, and `doc/` must stay at or below `8` direct entries
+- `clojure -M:lint-kondo` runs raw `clj-kondo` without the extra guidance layer.
+
+If you use Babashka, the same commands are available as:
+
+```bash
+bb lint
+bb format:check
+bb format
+bb check
+```
+
 The automated tests cover:
 
 - meta-tool registry shape
