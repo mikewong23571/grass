@@ -1,5 +1,7 @@
 {:tasks
- {format {:doc "Rewrite Clojure source files with cljfmt"
+ {install-hooks {:doc "Point git at the repo-managed hooks"
+                 :task (shell "git config core.hooksPath .githooks")}
+  format {:doc "Rewrite Clojure source files with cljfmt"
           :task (shell "clojure -X:fmt fix")}
   format:check {:doc "Fail if cljfmt would change any source file"
                 :task (shell "clojure -X:fmt check")}

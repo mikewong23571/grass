@@ -94,11 +94,20 @@ clojure -X:fmt fix
 If you use Babashka, the same commands are available as:
 
 ```bash
+bb install-hooks
 bb lint
 bb format:check
 bb format
 bb check
 ```
+
+To enable the repo-managed pre-commit hook, run:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+The hook runs `clojure -X:fmt fix`, `clojure -M:lint`, and `clojure -M:test` before each commit. If formatting rewrites any tracked Clojure or EDN files, the hook stops the commit so you can review and stage the rewritten files first.
 
 The automated tests cover:
 
@@ -116,8 +125,8 @@ The automated tests cover:
 
 - [src/grass/grass.clj](/Users/mike/projs/main/grass/src/grass/grass.clj) contains the CLI entrypoint and the real Codex demo flow
 - [src/grass/runtime.clj](/Users/mike/projs/main/grass/src/grass/runtime.clj) contains the package-first runtime, package registry, test/load flow, and exported tool invocation
-- [src/grass/tools.clj](/Users/mike/projs/main/grass/src/grass/tools.clj) contains the Codex-visible meta-tools and request normalization layer
-- [src/grass/codex.clj](/Users/mike/projs/main/grass/src/grass/codex.clj) contains the SDK compatibility wrapper
+- [src/grass/execution/tools.clj](/Users/mike/projs/main/grass/src/grass/execution/tools.clj) contains the Codex-visible meta-tools and request normalization layer
+- [src/grass/execution/codex.clj](/Users/mike/projs/main/grass/src/grass/execution/codex.clj) contains the SDK compatibility wrapper
 
 ## Design Doc
 

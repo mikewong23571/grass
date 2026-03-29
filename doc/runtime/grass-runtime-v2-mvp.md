@@ -209,8 +209,8 @@ sequenceDiagram
 ## 与完整 v2 的关系
 
 - 这份文档定义的是 `当前 MVP`
-- [grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-design.md) 描述的是 `完整 v2 设计目标`
-- [grass-runtime-v2-architecture-proposed.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-architecture-proposed.md) 描述的是 `建议的分层架构`
+- [grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-design.md) 描述的是 `完整 v2 设计目标`
+- [grass-runtime-v2-architecture-proposed.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-architecture-proposed.md) 描述的是 `建议的分层架构`
 
 三者关系是：
 

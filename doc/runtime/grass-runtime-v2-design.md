@@ -51,7 +51,7 @@ package-search / package-read
 -> package-create again
 ```
 
-`preset / heartbeat / policy / stateful tool / 完整 hook engine` 仍属于完整 v2 目标，但不阻塞 MVP。详见 [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-mvp.md)。
+`preset / heartbeat / policy / stateful tool / 完整 hook engine` 仍属于完整 v2 目标，但不阻塞 MVP。详见 [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-mvp.md)。
 
 ---
 

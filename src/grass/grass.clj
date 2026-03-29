@@ -2,13 +2,47 @@
     (:gen-class)
     (:require [clojure.string :as str]
               [codex.app-server :as codex]
-              [grass.codex :as grass-codex]
-              [grass.runtime :as runtime]
-              [grass.tools :as tools]))
+              [grass.control.heartbeat :as heartbeat]
+              [grass.control.notification :as notification]
+              [grass.execution.codex :as grass-codex]
+              [grass.execution.tool-defs :as tool-defs]
+              [grass.execution.tools :as tools]
+              [grass.runtime :as runtime]))
 
 (def default-model "gpt-5.4")
 
+(def ^:private heartbeat-demo-response-char-limit 480)
+
 (def register-tools tools/register-tools)
+
+(defn- collapse-whitespace
+       [text]
+       (-> text
+           (str/replace #"\s+" " ")
+           (str/trim)))
+
+(defn- summarize-demo-response-text
+       [text]
+       (let [normalized (collapse-whitespace (or text ""))]
+            (if (> (count normalized) heartbeat-demo-response-char-limit)
+                (str (subs normalized 0 heartbeat-demo-response-char-limit)
+                     "... [truncated "
+                     (- (count normalized) heartbeat-demo-response-char-limit)
+                     " chars]")
+                normalized)))
+
+(defn- tool-response-text
+       [response]
+       (get-in response [:content-items 0 :text] ""))
+
+(defn- summarize-tool-call-for-cli
+       [call]
+       (str "Tool "
+            (or (:tool-id call) (:name call))
+            " "
+            (pr-str (:arguments call))
+            " -> "
+            (summarize-demo-response-text (tool-response-text (:response call)))))
 
 (defn- demo-package-files
        []
@@ -65,15 +99,6 @@
         ". "
         "After those four tool calls, reply with exactly the numeric result and nothing else."))
 
-(defn- on-server-request
-       [registry tool-calls request]
-       (if (= "item/tool/call" (:method request))
-           (let [normalized (tools/normalize-dynamic-tool-request request)
-                 response (tools/dispatch-tool-call registry normalized)]
-                (swap! tool-calls conj (assoc normalized :response response))
-                response)
-           {}))
-
 (defn run-demo
       "Start a Codex app-server session, register package meta-tools, then have
    Codex create, test, load, and invoke a package export."
@@ -87,7 +112,7 @@
              registry (tools/exposed-tool-registry host-runtime)
              tool-calls (atom [])]
             (grass-codex/install-sdk-compat!)
-            (codex/with-client [raw-client {:on-server-request #(on-server-request registry tool-calls %)}]
+            (codex/with-client [raw-client {:on-server-request #(tool-defs/on-server-request registry tool-calls %)}]
                                (let [client (grass-codex/initialize-client
                                              raw-client
                                              {:client-info (merge grass-codex/default-client-info client-info)})
@@ -124,14 +149,41 @@
                                      :final-response (:final-response result)
                                      :result result})))))
 
+(defn run-heartbeat-demo
+      ([]
+       (run-heartbeat-demo {}))
+      ([{:keys [model client-info preset message]
+         :or {model default-model
+              preset :coding
+              message "Inspect the runtime and decide the next action."}}]
+       (let [host-runtime (runtime/create-runtime)
+             _ (notification/enqueue-notification!
+                host-runtime
+                {:type :human-message
+                 :source "human"
+                 :content message})
+             _ (runtime/switch-preset! host-runtime {:preset preset})]
+            (heartbeat/run-heartbeat! host-runtime
+                                      {:model model
+                                       :client-info client-info
+                                       :user-message message}))))
+
 (defn- parse-cli-args
        [args]
        (loop [remaining args
-              opts {:lhs 1
+              opts {:mode :demo
+                    :lhs 1
                     :rhs 2
-                    :model default-model}]
+                    :model default-model
+                    :preset :coding
+                    :message "Inspect the runtime and decide the next action."}]
              (if-let [arg (first remaining)]
                      (cond
+                      (= "--mode" arg)
+                      (if-let [value (second remaining)]
+                              (recur (nnext remaining) (assoc opts :mode (keyword value)))
+                              (throw (ex-info "Missing value for --mode" {:kind :grass/invalid-cli-args})))
+
                       (= "--lhs" arg)
                       (if-let [value (second remaining)]
                               (recur (nnext remaining) (assoc opts :lhs (Long/parseLong value)))
@@ -147,26 +199,54 @@
                               (recur (nnext remaining) (assoc opts :model value))
                               (throw (ex-info "Missing value for --model" {:kind :grass/invalid-cli-args})))
 
+                      (= "--preset" arg)
+                      (if-let [value (second remaining)]
+                              (recur (nnext remaining) (assoc opts :preset (keyword value)))
+                              (throw (ex-info "Missing value for --preset" {:kind :grass/invalid-cli-args})))
+
+                      (= "--message" arg)
+                      (if-let [value (second remaining)]
+                              (recur (nnext remaining) (assoc opts :message value))
+                              (throw (ex-info "Missing value for --message" {:kind :grass/invalid-cli-args})))
+
                       (str/starts-with? arg "--")
                       (throw (ex-info (str "Unknown flag: " arg) {:kind :grass/invalid-cli-args}))
 
                       :else
-                      (recur (next remaining) (assoc opts :lhs (Long/parseLong arg))))
+                      (recur (next remaining)
+                             (if (= :demo (:mode opts))
+                                 (assoc opts :lhs (Long/parseLong arg))
+                                 opts)))
                      opts)))
 
 (defn -main
       [& args]
       (try
-       (let [{:keys [lhs rhs model]} (parse-cli-args args)
-             {:keys [tool-calls final-response runtime-state]} (run-demo {:lhs lhs :rhs rhs :model model})]
-            (doseq [call tool-calls]
-                   (println (str "Tool " (:name call) " " (pr-str (:arguments call)) " -> "
-                                 (get-in call [:response :content-items 0 :text]))))
-            (println (str "Loaded packages: "
-                          (pr-str (sort (keys (:packages runtime-state))))))
-            (println (str "Exported tools: "
-                          (pr-str (sort (keys (:tool-registry runtime-state))))))
-            (println final-response))
+       (let [{:keys [mode lhs rhs model preset message]} (parse-cli-args args)]
+            (case mode
+                  :heartbeat
+                  (let [{:keys [prompt-model tool-calls final-response]} (run-heartbeat-demo {:model model
+                                                                                              :preset preset
+                                                                                              :message message})]
+                       (println (str "Preset: " (:preset prompt-model)))
+                       (doseq [fragment (:lens-fragments prompt-model)]
+                              (println (:text fragment))
+                              (println))
+                       (println (str "Visible tools: "
+                                     (pr-str (mapv #(or (:tool-id %) (:name %))
+                                                   (:visible-tools prompt-model)))))
+                       (doseq [call tool-calls]
+                              (println (summarize-tool-call-for-cli call)))
+                       (println final-response))
+
+                  (let [{:keys [tool-calls final-response runtime-state]} (run-demo {:lhs lhs :rhs rhs :model model})]
+                       (doseq [call tool-calls]
+                              (println (summarize-tool-call-for-cli call)))
+                       (println (str "Loaded packages: "
+                                     (pr-str (sort (keys (:packages runtime-state))))))
+                       (println (str "Exported tools: "
+                                     (pr-str (sort (keys (:tool-registry runtime-state))))))
+                       (println final-response))))
        (catch Throwable t
               (binding [*out* *err*]
                        (println (or (.getMessage t) "demo failed")))

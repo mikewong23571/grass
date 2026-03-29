@@ -1,7 +1,7 @@
 (ns grass.tools-test
     (:require [clojure.test :refer [deftest is testing]]
-              [grass.runtime :as runtime]
-              [grass.tools :as sut]))
+              [grass.execution.tools :as sut]
+              [grass.runtime :as runtime]))
 
 (deftest register-tools-rejects-duplicate-names
          (let [tool {:name "package-create"

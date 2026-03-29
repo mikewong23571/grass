@@ -25,9 +25,9 @@
                          :entry {:ns entry-ns
                                  :files [entry-file]}
                          :tests {:namespaces (cond-> []
-                                                test-ns (conj test-ns))
+                                                     test-ns (conj test-ns))
                                  :files (cond-> []
-                                          test-file (conj test-file))}
+                                                test-file (conj test-file))}
                          :exports exports})
                 entry-file entry-source}
                test-file
@@ -318,10 +318,28 @@
                                                  :name "csv.tools/log-csv-ops"}]}}
                      (sut/package-load! runtime {:package "csv.tools"})))
               (let [snapshot (sut/runtime-snapshot runtime)]
-                   (is (= ["csv.tools/parse"] (sort (keys (:tool-registry snapshot)))))
-                   (is (= ["csv-preview"] (sort (keys (:lens-registry snapshot)))))
+                   (is (contains? (:tool-registry snapshot) "csv.tools/parse"))
+                   (is (contains? (:tool-registry snapshot) "grass.core/runtime-inspect"))
+                   (is (contains? (:lens-registry snapshot) "csv-preview"))
+                   (is (contains? (:lens-registry snapshot) "notifications"))
                    (is (= ["csv.tools/log-csv-ops"]
                           (mapv :hook-handler/name (get (:hook-handler-registry snapshot) :after-tool-execute)))))))
+
+(deftest runtime-inspect-returns-summary-by-default-and-precise-paths-on-demand
+         (let [runtime (temp-runtime)]
+              (sut/enqueue-notification! runtime {:content "Inspect me"})
+              (let [summary (sut/runtime-inspect runtime {})
+                    preset-value (sut/runtime-inspect runtime {:path [:preset]})
+                    packages-value (sut/runtime-inspect runtime {:path [:packages "grass.core" :package/status]})]
+                   (is (= :home (:preset summary)))
+                   (is (= nil (:current-package summary)))
+                   (is (= 1 (:unread-notifications summary)))
+                   (is (= [{:package "grass.core"
+                            :status :loaded
+                            :version "0.1.0"}]
+                          (:packages summary)))
+                   (is (= :home preset-value))
+                   (is (= :loaded packages-value)))))
 
 (deftest package-create-rejects-conflicting-namespace-ownership
          (let [runtime (temp-runtime)

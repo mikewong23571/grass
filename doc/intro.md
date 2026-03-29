@@ -4,19 +4,19 @@
 
 ## 当前优先阅读
 
-- [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-mvp.md)
+- [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-mvp.md)
   当前 `MVP` 目标。定义最小自生长闭环：`package-create -> package-test -> package-load -> tool-call`。
 
-- [grass-runtime-v2-mvp-implementation-plan.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-mvp-implementation-plan.md)
+- [grass-runtime-v2-mvp-implementation-plan.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-mvp-implementation-plan.md)
   `MVP` 的实现计划。按模块、函数签名和落地顺序拆解 `package-create / package-test / package-load / tool-call`。
 
-- [grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-design.md)
+- [grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-design.md)
   完整 `v2` 设计目标。包含 package、preset、lens、policy、heartbeat、hook 等完整概念模型。
 
-- [grass-runtime-v2-architecture-proposed.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-architecture-proposed.md)
+- [grass-runtime-v2-architecture-proposed.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-architecture-proposed.md)
   当前建议的分层架构收敛稿。重点是 `Kernel / Control / Perception / Execution / Extension` 五层划分。
 
-- [grass-runtime-v2-architecture.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-architecture.md)
+- [grass-runtime-v2-architecture.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-architecture.md)
   完整 `v2` 目标架构图稿。偏图示，不是当前 MVP 的任务边界。
 
 ## 历史文档

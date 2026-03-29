@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+echo "[pre-commit] format"
+clojure -X:fmt fix
+
+if ! git diff --quiet -- ':(glob)**/*.clj' ':(glob)**/*.cljc' ':(glob)**/*.cljs' ':(glob)**/*.edn'; then
+  cat <<'EOF'
+[pre-commit] cljfmt rewrote tracked Clojure/EDN files.
+Review the changes, stage them, and run git commit again.
+EOF
+  exit 1
+fi
+
+echo "[pre-commit] lint"
+clojure -M:lint
+
+echo "[pre-commit] test"
+clojure -M:test

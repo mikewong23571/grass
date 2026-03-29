@@ -6,9 +6,9 @@ Version: v0.1 (design doc)
 
 如果你要看当前版本，优先读：
 
-- [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-mvp.md)
-- [grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-design.md)
-- [grass-runtime-v2-architecture-proposed.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-architecture-proposed.md)
+- [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-mvp.md)
+- [grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-design.md)
+- [grass-runtime-v2-architecture-proposed.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-architecture-proposed.md)
 
 This document expands on `doc/llm-tool-runtime-design.md` and is intended to be implementation-guiding.
 

@@ -1,4 +1,4 @@
-(ns grass.codex
+(ns grass.execution.codex
     (:require [clojure.string :as str]
               [codex.app-server :as codex]
               [codex.app-server.runtime.message.server-requests :as server-requests]))

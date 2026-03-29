@@ -1,6 +1,9 @@
 (ns grass.runtime
     (:require [clojure.java.io :as io]
               [clojure.string :as str]
+              [grass.control.notification :as notification]
+              [grass.control.preset :as preset-control]
+              [grass.runtime.builtin :as builtin]
               [grass.runtime.dispatch :as dispatch]
               [grass.runtime.loader :as loader]
               [grass.runtime.manifest :as manifest]
@@ -8,7 +11,8 @@
               [grass.runtime.state :as state]
               [grass.runtime.test-runner :as test-runner]))
 
-(declare package-create! package-load! package-test! package-read package-search tool-call)
+(declare package-create! package-load! package-test! package-read package-search tool-call
+         switch-preset! enqueue-notification! mark-notification! notify! runtime-inspect)
 
 (defn- package-record
        [manifest-data files previous-package-state]
@@ -43,11 +47,26 @@
 
 (defn create-runtime
       ([] (create-runtime {}))
-      ([{:keys [workspace-dir]
+      ([{:keys [workspace-dir notification-sink preset policies]
          :or {workspace-dir ".grass-runtime"}}]
-       (let [workspace-dir (.getAbsolutePath (io/file workspace-dir))]
+       (let [workspace-dir (.getAbsolutePath (io/file workspace-dir))
+             preset-id (cond
+                        (keyword? preset) preset
+                        (string? preset) (keyword preset)
+                        (nil? preset) (preset-control/default-preset-id)
+                        :else preset)
+             preset-registry (preset-control/default-presets)]
+            (preset-control/resolve-preset {:preset-registry preset-registry} preset-id)
             {:workspace-dir workspace-dir
-             :state (atom (state/create-runtime-state workspace-dir))})))
+             :notification-sink notification-sink
+             :state (atom (builtin/bootstrap-builtins
+                           (state/create-runtime-state
+                            workspace-dir
+                            {:preset preset-id
+                             :preset-registry preset-registry
+                             :notifications []
+                             :policies (vec (or policies []))
+                             :outbox []})))})))
 
 (defn runtime-snapshot
       [runtime]
@@ -66,6 +85,10 @@
             declared-namespaces (manifest/declared-package-namespaces manifest-data files)
             previous-package-state (get-in snapshot [:packages package-name])
             record (package-record manifest-data files previous-package-state)]
+           (when (builtin/reserved-package-name? package-name)
+                 (throw (ex-info (str "Reserved package name: " package-name)
+                                 {:kind :grass/reserved-package-name
+                                  :package package-name})))
            (manifest/validate-namespace-ownership! snapshot package-name declared-namespaces)
            (package-store/write-package-files! runtime package-name version files)
            (swap! (:state runtime)
@@ -75,9 +98,9 @@
                           (assoc :current-package package-name)
                           state/assoc-derived-registries)))
            (state/append-event! runtime
-                               :package-created
-                               {:package package-name
-                                :version version})
+                                :package-created
+                                {:package package-name
+                                 :version version})
            {:package package-name
             :version version
             :description (:description manifest-data)
@@ -101,16 +124,16 @@
                           (assoc-in [:packages package :package/status] next-status)
                           (assoc-in [:packages package :package/loaded-namespaces] (:loaded-namespaces result))
                           (assoc-in [:packages package :package/loaded-exports] {:tools []
-                                                                                :lenses []
-                                                                                :hook-handlers []})
+                                                                                 :lenses []
+                                                                                 :hook-handlers []})
                           (assoc-in [:packages package :package/updated-at] (state/now))
                           (assoc :current-package package)
                           state/assoc-derived-registries)))
            (state/append-event! runtime
-                               :package-tested
-                               {:package package
-                                :summary (:summary result)
-                                :passed (:passed result)})
+                                :package-tested
+                                {:package package
+                                 :summary (:summary result)
+                                 :passed (:passed result)})
            {:package package
             :passed (:passed result)
             :summary (:summary result)
@@ -144,9 +167,9 @@
                                (assoc :current-package package)
                                state/assoc-derived-registries)))
                 (state/append-event! runtime
-                                    :package-loaded
-                                    {:package package
-                                     :exports export-summary})
+                                     :package-loaded
+                                     {:package package
+                                      :exports export-summary})
                 {:package package
                  :loaded true
                  :exports export-summary})))
@@ -192,6 +215,71 @@
 (defn package-list
       [runtime]
       (package-search runtime nil))
+
+(defn switch-preset!
+      [runtime {:keys [preset]}]
+      (let [preset-id (cond
+                       (keyword? preset) preset
+                       (string? preset) (keyword preset)
+                       :else preset)]
+           (preset-control/switch-preset! runtime preset-id)))
+
+(defn enqueue-notification!
+      [runtime payload]
+      (notification/enqueue-notification! runtime payload))
+
+(defn unread-notifications
+      [runtime]
+      (notification/unread-notifications (state/runtime-snapshot runtime)))
+
+(defn mark-notification!
+      [runtime {:keys [notification status]}]
+      (notification/mark-notification! runtime notification status))
+
+(defn notify!
+      [runtime payload]
+      (notification/emit-outbox! runtime payload))
+
+(defn- runtime-inspect-summary
+       [snapshot]
+       {:runtime/id (:runtime/id snapshot)
+        :preset (:preset snapshot)
+        :current-package (:current-package snapshot)
+        :packages (->> (:packages snapshot)
+                       vals
+                       (sort-by :package/name)
+                       (mapv (fn [package-state]
+                                 {:package (:package/name package-state)
+                                  :status (:package/status package-state)
+                                  :version (:package/version package-state)})))
+        :unread-notifications (count (notification/unread-notifications snapshot))
+        :policies (vec (:policies snapshot))
+        :outbox-count (count (:outbox snapshot))
+        :recent-events (->> (:events snapshot)
+                            (take-last 5)
+                            (mapv (fn [event]
+                                      {:event/type (:event/type event)
+                                       :event/payload (:event/payload event)})))})
+
+(defn runtime-inspect
+      [runtime {:keys [path]}]
+      (let [snapshot (state/runtime-snapshot runtime)
+            top-level-key (fn [segment]
+                              (cond
+                               (keyword? segment) segment
+                               (string? segment) (keyword segment)
+                               :else segment))
+            normalized-path (cond
+                             (nil? path) nil
+                             (vector? path) (cond-> (vec path)
+                                                    (seq path) (update 0 top-level-key))
+                             (sequential? path) (let [pathv (vec path)]
+                                                     (cond-> pathv
+                                                             (seq pathv) (update 0 top-level-key)))
+                             :else [(top-level-key path)])]
+           (if normalized-path
+               (get-in snapshot normalized-path)
+               (runtime-inspect-summary snapshot))))
 
 (defn tool-call
       [runtime request]

@@ -46,10 +46,15 @@
        :package-test #((requiring-resolve 'grass.runtime/package-test!) runtime %)
        :package-load #((requiring-resolve 'grass.runtime/package-load!) runtime %)
        :package-read #((requiring-resolve 'grass.runtime/package-read) runtime %)
-       :package-search #((requiring-resolve 'grass.runtime/package-search) runtime (:query %))})
+       :package-search #((requiring-resolve 'grass.runtime/package-search) runtime (:query %))
+       :switch-preset #((requiring-resolve 'grass.runtime/switch-preset!) runtime %)
+       :runtime-inspect #((requiring-resolve 'grass.runtime/runtime-inspect) runtime %)
+       :notify #((requiring-resolve 'grass.runtime/notify!) runtime %)
+       :enqueue-notification #((requiring-resolve 'grass.runtime/enqueue-notification!) runtime %)
+       :mark-notification #((requiring-resolve 'grass.runtime/mark-notification!) runtime %)})
 
 (defn invoke-tool
-      [runtime {:keys [tool-id tool-name arguments session] :as request}]
+      [runtime {:keys [arguments session] :as request}]
       (let [snapshot (state/runtime-snapshot runtime)
             tool-entry (resolve-tool-target snapshot request)
             tool-var (:tool/var tool-entry)

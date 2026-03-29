@@ -6,18 +6,18 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 ## Purpose / Big Picture
 
-`doc/grass-runtime-v2-mvp.md` 已经证明 Grass 能让 Agent 创建、测试、加载并调用自己刚生成的 package。`mvp-next-v1` 要把这个“能力生成闭环”推进到“运行时感知闭环”：Agent 不再只执行一段硬编码的四步脚本，而是能读取当前 preset，通过 lens 感知 runtime，看到 notifications / package 状态 / 最近测试结果，只拿到当前 preset 允许的工具，然后完成一次显式触发的 heartbeat。
+`doc/runtime/grass-runtime-v2-mvp.md` 已经证明 Grass 能让 Agent 创建、测试、加载并调用自己刚生成的 package。`mvp-next-v1` 要把这个“能力生成闭环”推进到“运行时感知闭环”：Agent 不再只执行一段硬编码的四步脚本，而是能读取当前 preset，通过 lens 感知 runtime，看到 notifications / package 状态 / 最近测试结果，只拿到当前 preset 允许的工具，然后完成一次显式触发的 heartbeat。
 
 这份计划完成后，一个完全不了解仓库的人应该能观察到两个新行为。第一，`create-runtime` 会自动带上一个内建的 `grass.core` package、默认 preset 和基础 notifications / policies / events 状态。第二，调用一次手动 heartbeat 入口时，Codex 收到的 prompt 不再是固定字符串，而是运行时按 `preset -> lenses -> prompt -> dynamic tools` 组装出来的上下文；Agent 只能看到当前 preset 允许的 lens 和 tools，并能通过 `switch-preset` 改变下一次 heartbeat 的上下文。这里的“上下文切换”限定在同一个 runtime 实例内；JVM 重启后的完整恢复不属于本阶段验收范围。
 
 ## Progress
 
-- [x] (2026-03-29 11:29Z) 阅读 `doc/grass-runtime-v2-design.md`、`doc/grass-runtime-v2-architecture-proposed.md`、当前 `src/grass/{runtime,tools,grass,codex}.clj` 与现有测试，确认下一阶段应先做 `preset + lens + prompt assembly + manual heartbeat`，而不是直接引入 scheduler 或完整 hook engine。
-- [x] (2026-03-29 11:29Z) 新建 `doc/mvp-next-v1.md` ExecPlan，明确本阶段范围、模块边界、验收方式和暂不实现的部分。
+- [x] (2026-03-29 11:29Z) 阅读 `doc/runtime/grass-runtime-v2-design.md`、`doc/runtime/grass-runtime-v2-architecture-proposed.md`、当前 `src/grass/{runtime,grass}.clj` 与 `src/grass/execution/{tools,codex}.clj` 及现有测试，确认下一阶段应先做 `preset + lens + prompt assembly + manual heartbeat`，而不是直接引入 scheduler 或完整 hook engine。
+- [x] (2026-03-29 11:29Z) 新建 `doc/runtime/mvp-next-v1.md` ExecPlan，明确本阶段范围、模块边界、验收方式和暂不实现的部分。
 - [x] (2026-03-29 11:36Z) 根据 review 修正计划中的关键合同缺口：明确 heartbeat 每次都必须新建 thread、control state 在本阶段只要求单进程内持续存在、preset 本阶段只暴露 `grass.core` tools 而 package tools 仍通过 `grass.core/tool-call` 间接调用，并补全 builtin `grass.core` package record 的精确形状。
-- [ ] 实现 runtime control resources：内建 `grass.core` package、preset registry、notifications、policies、`switch-preset` / `runtime-inspect` / `notify`。
-- [ ] 实现 perception plane：lens resolver、context budget、prompt assembler，以及 preset-scoped dynamic tool registry。
-- [ ] 实现 manual heartbeat runner、heartbeat demo 和自动化测试，证明 Agent 能基于 runtime prompt 做一次真实决策回合。
+- [x] (2026-03-29 12:07Z) 实现 runtime control resources：`create-runtime` 现在会自动 bootstrap `grass.core` builtin package、4 个预定义 preset、notifications/policies/outbox 状态，并新增 `switch-preset!`、`runtime-inspect`、`enqueue-notification!`、`notify!` 等 facade。
+- [x] (2026-03-29 12:07Z) 实现 perception plane：新增 lens resolver、字符级 context budget、prompt assembler，以及只暴露当前 preset 允许的 `grass.core/*` 工具的 heartbeat dynamic tool registry。
+- [x] (2026-03-29 12:07Z) 实现 manual heartbeat runner、heartbeat demo 和离线自动化测试；`clojure -M:test` 已覆盖 builtin bootstrap、preset visibility、prompt assembly、reserved package protection 和 fake-turn heartbeat orchestration。
 
 ## Surprises & Discoveries
 
@@ -29,9 +29,9 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
   Evidence:
     [src/grass/grass.clj](/Users/mike/projs/main/grass/src/grass/grass.clj) 直接把 `(tools/exposed-tool-registry host-runtime)` 的全部 `:tool-definitions` 交给 `codex/thread-start`。
 
-- Observation: `grass.tools` 当前仍然是 MVP 风格的固定 meta-tool facade，不适合作为 heartbeat 时代唯一的动态工具入口。
+- Observation: `grass.execution.tools` 当前仍然是 MVP 风格的固定 meta-tool facade，不适合作为 heartbeat 时代唯一的动态工具入口。
   Evidence:
-    [src/grass/tools.clj](/Users/mike/projs/main/grass/src/grass/tools.clj) 的 `meta-tool-definitions` 只覆盖 `package-*` 和 `tool-call`，没有 `switch-preset`、`runtime-inspect`、`notify`，也没有按 preset 做裁剪。
+    [src/grass/execution/tools.clj](/Users/mike/projs/main/grass/src/grass/execution/tools.clj) 的 `meta-tool-definitions` 只覆盖 `package-*` 和 `tool-call`，没有 `switch-preset`、`runtime-inspect`、`notify`，也没有按 preset 做裁剪。
 
 - Observation: 现有测试已经足以证明 package lifecycle，但还没有任何一条测试覆盖“prompt 里应该出现哪些 lens 片段、哪些工具应该被隐藏”。
   Evidence:
@@ -41,18 +41,22 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
   Evidence:
     [src/grass/grass.clj](/Users/mike/projs/main/grass/src/grass/grass.clj) 在 `codex/thread-start` 时传入 `:dynamic-tools`，当前代码里没有后续更新 thread tools 的路径。
 
+- Observation: 真实 Codex transport 不接受带 `/` 和 `.` 的 dynamic tool `name`，因此 heartbeat 需要为 `grass.core/*` tool-id 额外生成 transport-safe 名称。
+  Evidence:
+    2026-03-29 12:01Z 运行 `clojure -M:demo --mode heartbeat --preset coding --message "Inspect the runtime and decide the next action."` 时，服务端返回 `Invalid 'tools[49].name' ... Expected ... '^[a-zA-Z0-9_-]+$'`；修复后 heartbeat path 改为保留原始 `:tool-id`，并把 transport `:name` 映射为 `grass_core__package-test` 这类安全标识。
+
 ## Decision Log
 
 - Decision: `mvp-next-v1` 只实现“单次手动 heartbeat”，不实现自动 heartbeat scheduler。
   Rationale: 当前最大的结构空洞在 perception 和 control 合同，而不是调度频率。先把一次 heartbeat 跑通，后续才能安全叠加 timer、notification queue 和调度策略。
   Date/Author: 2026-03-29 / Codex
 
-- Decision: `grass.core` 以内建 package 的形式自动注入到 runtime，而不是继续把核心工具散落在 `grass.tools` 的固定常量里。
+- Decision: `grass.core` 以内建 package 的形式自动注入到 runtime，而不是继续把核心工具散落在 `grass.execution.tools` 的固定常量里。
   Rationale: v2 设计明确要求“内建能力也是 package”；如果下一阶段继续用硬编码列表，后续 preset、tool registry 与 runtime inspect 的语义会继续分叉。
   Date/Author: 2026-03-29 / Codex
 
 - Decision: Preset 和 Policy 作为 runtime control resources 实现，不作为 package exports 存储。
-  Rationale: 这与 [grass-runtime-v2-architecture-proposed.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-architecture-proposed.md) 的分层一致，也能避免 package 生命周期与治理资源耦合在一起。
+  Rationale: 这与 [grass-runtime-v2-architecture-proposed.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-architecture-proposed.md) 的分层一致，也能避免 package 生命周期与治理资源耦合在一起。
   Date/Author: 2026-03-29 / Codex
 
 - Decision: Context budget 在这一阶段只做一个确定性的、字符级的最小实现，不做 token-精度预算器。
@@ -79,11 +83,15 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
   Rationale: 本阶段把 builtin control plane 直接挂在 `:packages` 里；如果保留名不锁死，overwrite-friendly 的 package lifecycle 会允许 Agent 或用户把内建 runtime 能力整体覆盖掉。
   Date/Author: 2026-03-29 / Codex
 
+- Decision: Heartbeat dynamic tools 对外保留稳定 `tool-id`（例如 `"grass.core/package-read"`），但实际传给 Codex transport 的 `:name` 必须使用安全映射（例如 `"grass_core__package-read"`）。
+  Rationale: 真实 transport 校验不允许 `/` 和 `.` 出现在 tool `name` 中；如果坚持把 fully-qualified id 直接塞进 `:name`，真实 heartbeat smoke 会在发起 turn 前就失败。保留 `:tool-id` + safe `:name` 的双轨表示，可以同时满足运行时身份稳定性和 transport 约束。
+  Date/Author: 2026-03-29 / Codex
+
 ## Outcomes & Retrospective
 
-截至 2026-03-29 11:36Z，这份计划只完成了设计和分解，没有实现代码。当前最重要的结果是：v2 的下一步已经从抽象名词收敛成可执行的实现路径，重点是 `grass.core + presets + lenses + prompt assembly + manual heartbeat`，而不是同时引入 scheduler、hook engine 和 stateful tool。
+截至 2026-03-29 12:07Z，`mvp-next-v1` 的核心实现已经落地。`create-runtime` 现在默认带有 builtin `grass.core` package、preset registry、notifications/policies/outbox 状态；prompt assembly 会读取当前 preset 和 lens 输出组装 heartbeat 上下文；`run-heartbeat!` 支持离线注入 fake `:run-turn`，并在测试里证明本次 heartbeat 使用的是 runtime 生成的 prompt 和 preset-scoped dynamic tools，而不是旧 demo 的硬编码脚本。
 
-这份计划刻意把范围压窄到“让一次 heartbeat 真正变成 runtime 自己的一次呼吸”。如果这一层不先稳定，后续任何 notification queue、policy enforcement 或 hook orchestration 都只会建立在一个仍然依赖固定 prompt 的演示脚本上。最新一轮 review 已经把最容易返工的四个边界写死：heartbeat thread 生命周期、control state 持久化边界、preset 的可见工具模型，以及 builtin `grass.core` package record 的合同。
+本轮实现最重要的额外收获，是把“设计上稳定的 tool identity”和“真实 Codex transport 的 naming 约束”拆开处理：runtime 内部仍然使用 fully-qualified `tool-id`，heartbeat transport 则使用安全映射名。这样既保住了 v2 第一阶段的身份合同，也让真实 heartbeat path 不会在发送 dynamic tools 时直接被服务端拒绝。自动化验收目前以 `clojure -M:test` 为权威依据；真实 Codex smoke 仍然取决于外部凭证和网络状态。
 
 ## Context and Orientation
 
@@ -99,9 +107,9 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 - [src/grass/runtime.clj](/Users/mike/projs/main/grass/src/grass/runtime.clj)：现有 runtime facade，需要扩展 control/perception 所需的 state 与公开入口。
 - [src/grass/runtime/state.clj](/Users/mike/projs/main/grass/src/grass/runtime/state.clj)：现有 runtime state helper，需要容纳 `:preset`、`:preset-registry`、`:notifications`、`:policies`、以及 builtin package bootstrap 结果。
-- [src/grass/tools.clj](/Users/mike/projs/main/grass/src/grass/tools.clj)：当前只提供固定 MVP meta-tools，后续需要保留兼容 facade，同时新增按 preset 裁剪的 heartbeat tool registry。
+- [src/grass/execution/tools.clj](/Users/mike/projs/main/grass/src/grass/execution/tools.clj)：当前只提供固定 MVP meta-tools，后续需要保留兼容 facade，同时新增按 preset 裁剪的 heartbeat tool registry。
 - [src/grass/grass.clj](/Users/mike/projs/main/grass/src/grass/grass.clj)：当前 demo 的宿主，后续应新增 heartbeat demo 或让现有 CLI 支持 heartbeat 模式。
-- [src/grass/codex.clj](/Users/mike/projs/main/grass/src/grass/codex.clj)：Codex SDK 兼容层，manual heartbeat 会复用它初始化客户端和 thread。
+- [src/grass/execution/codex.clj](/Users/mike/projs/main/grass/src/grass/execution/codex.clj)：Codex SDK 兼容层，manual heartbeat 会复用它初始化客户端和 thread。
 
 ## Plan of Work
 
@@ -113,7 +121,7 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 随后新增 [src/grass/runtime/builtin.clj](/Users/mike/projs/main/grass/src/grass/runtime/builtin.clj)。它负责把 `grass.core` 组装成一个内建 package record，并在 `create-runtime` 时把它放入 `:packages`。不要通过 `package-create!` 向 `.grass-runtime/packages/` 写一份伪文件；这一阶段的目标是“语义上把内建能力视作 package”，不是模拟用户 package 的磁盘生命周期。具体做法是：构造一个规范化 manifest data map、一个 `:package/status :loaded` 的 package record、以及对应的 loaded exports，然后通过 `state/assoc-derived-registries` 一次性并入初始 runtime state。这个 builtin package record 必须完整满足当前 runtime contract，而不是只满足 registry rebuild 最小字段；因此至少要有 `:package/name "grass.core"`、`:package/version "0.1.0"`、`:package/description`、`:package/manifest`、`:package/files {}`、`:package/declared-namespaces ['grass.core]`、`:package/loaded-namespaces ['grass.core]`、`:package/loaded-exports ...`、`:package/status :loaded`、`:package/last-test nil`、`:package/created-at`、`:package/updated-at`。`package-read` 和 `package-search` 必须能正常返回它，而不是把它当成一个旁路对象。同时，`grass.core` 必须被视为保留 package name：`runtime/package-create!` 若收到 manifest `:name "grass.core"`，必须拒绝写入并抛出 `ex-info`，例如 `{:kind :grass/reserved-package-name :package "grass.core"}`。
 
-新增 [src/grass/control/preset.clj](/Users/mike/projs/main/grass/src/grass/control/preset.clj)。它定义 4 个预定义 preset：`:home`、`:coding`、`:research`、`:planning`，采用 [doc/grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-design.md) 中的默认配置。这里的 preset registry 是 runtime control resource，不是 package export。`create-runtime` 需要把 `:preset-registry` 和默认 `:preset :home` 写进 state。
+新增 [src/grass/control/preset.clj](/Users/mike/projs/main/grass/src/grass/control/preset.clj)。它定义 4 个预定义 preset：`:home`、`:coding`、`:research`、`:planning`，采用 [doc/runtime/grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-design.md) 中的默认配置。这里的 preset registry 是 runtime control resource，不是 package export。`create-runtime` 需要把 `:preset-registry` 和默认 `:preset :home` 写进 state。
 
 同时新增 [src/grass/control/notification.clj](/Users/mike/projs/main/grass/src/grass/control/notification.clj)。这一阶段只做最小 notification 数据模型和 helper：创建 notification、列出未处理 notification、标记 handled/dismissed。真正的异步队列和外部 ingestion 暂不实现，但 `notify` tool 至少要能把“给人类发一条消息”记录到 runtime event 和 outgoing notification sink 中；如果 runtime 创建时传入 host callback，可以把消息发出去，否则至少记录在当前 runtime state 的 `:outbox` 中。本阶段不要求把这些 control resources 落盘到 `notifications.edn` 或 `state.edn`。
 
@@ -135,9 +143,9 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 新增 [src/grass/perception/context_budget.clj](/Users/mike/projs/main/grass/src/grass/perception/context_budget.clj)。这里不要做 token 估算器；实现一个确定性的字符预算器即可：从前到后接纳 lens fragment，直到达到 `:max-chars`，超出后停止并附加一个简短的 `[truncated]` 标记。该 budgeter 的存在本身要进入测试，因为它定义了后续 prompt assembly contract 的一部分。
 
-新增 [src/grass/perception/prompt.clj](/Users/mike/projs/main/grass/src/grass/perception/prompt.clj)。它至少提供两个入口：一个返回结构化 prompt model，另一个把它格式化成 Codex 需要的 developer instructions / user message / dynamic tools。结构化 model 至少包含：当前 preset、rendered lens fragments、visible tool definitions、policies、agent directive。这里的 visible tools 不是 `grass.tools/exposed-tool-registry` 的全量，而是“当前 preset 引用的 `grass.core/*` tool ids”在 runtime tool registry 里的子集；普通 package tools 仍然只通过 `grass.core/tool-call` 被间接使用，Codex native tools 仍由宿主侧始终可用。
+新增 [src/grass/perception/prompt.clj](/Users/mike/projs/main/grass/src/grass/perception/prompt.clj)。它至少提供两个入口：一个返回结构化 prompt model，另一个把它格式化成 Codex 需要的 developer instructions / user message / dynamic tools。结构化 model 至少包含：当前 preset、rendered lens fragments、visible tool definitions、policies、agent directive。这里的 visible tools 不是 `grass.execution.tools/exposed-tool-registry` 的全量，而是“当前 preset 引用的 `grass.core/*` tool ids”在 runtime tool registry 里的子集；普通 package tools 仍然只通过 `grass.core/tool-call` 被间接使用，Codex native tools 仍由宿主侧始终可用。
 
-为了支撑这一步，新增一个专门的 heartbeat tool definition builder。推荐新建 [src/grass/execution/tool_defs.clj](/Users/mike/projs/main/grass/src/grass/execution/tool_defs.clj)，把 “runtime registry entry -> Codex dynamic tool definition + dispatch handler” 的转换放进去。`grass.tools` 可以继续保留为 MVP 兼容 facade，但 heartbeat path 不应再直接依赖它那套硬编码固定列表。`mvp-next-v1` 里这个 builder 只需要覆盖 `grass.core` tools；普通 package tools 不作为 heartbeat dynamic tool definitions 直接暴露。
+为了支撑这一步，新增一个专门的 heartbeat tool definition builder。推荐新建 [src/grass/execution/tool_defs.clj](/Users/mike/projs/main/grass/src/grass/execution/tool_defs.clj)，把 “runtime registry entry -> Codex dynamic tool definition + dispatch handler” 的转换放进去。`grass.execution.tools` 可以继续保留为 MVP 兼容 facade，但 heartbeat path 不应再直接依赖它那套硬编码固定列表。`mvp-next-v1` 里这个 builder 只需要覆盖 `grass.core` tools；普通 package tools 不作为 heartbeat dynamic tool definitions 直接暴露。
 
 这个里程碑还要把 preset 的工具身份写死：preset 里的 `:tools` 存的是 fully-qualified core tool id，而不是短名。这样 `:coding` 里可以列 `"grass.core/package-create"`、`"grass.core/package-test"`、`"grass.core/package-load"`、`"grass.core/tool-call"`、`"grass.core/runtime-inspect"`、`"grass.core/switch-preset"`，避免再次引入短名歧义。不要把 `"math.adder/adder"` 这样的 package tool 直接放进 preset `:tools`；那是下一阶段才需要讨论的能力面暴露方式。
 
@@ -162,7 +170,7 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
      :events-appended [...]
      :runtime-state-after {...}}
 
-这一步应复用 [src/grass/codex.clj](/Users/mike/projs/main/grass/src/grass/codex.clj) 的初始化逻辑，而不是重新造一个 Codex transport。把 `on-server-request` 从当前 [src/grass/grass.clj](/Users/mike/projs/main/grass/src/grass/grass.clj) 的 demo 私有函数中抽出来，改造成 heartbeat 可复用的 dispatch helper。
+这一步应复用 [src/grass/execution/codex.clj](/Users/mike/projs/main/grass/src/grass/execution/codex.clj) 的初始化逻辑，而不是重新造一个 Codex transport。把 `on-server-request` 从当前 [src/grass/grass.clj](/Users/mike/projs/main/grass/src/grass/grass.clj) 的 demo 私有函数中抽出来，改造成 heartbeat 可复用的 dispatch helper。
 
 同时更新 [src/grass/grass.clj](/Users/mike/projs/main/grass/src/grass/grass.clj)。当前 `run-demo` 仍保留，用于验证 MVP；但应新增 heartbeat demo，比如 `run-heartbeat-demo`，或者让 CLI 支持 `--mode heartbeat`。这个 demo 不应再构造“按顺序执行四个固定步骤”的 prompt，而应该：
 
@@ -180,13 +188,13 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 新增至少以下测试文件：
 
-- [test/grass/core_test.clj](/Users/mike/projs/main/grass/test/grass/core_test.clj)：验证 `create-runtime` 后 `grass.core` 已处于 `:loaded`，并且导出了预期的 lens / tools。
-- [test/grass/preset_test.clj](/Users/mike/projs/main/grass/test/grass/preset_test.clj)：验证 4 个预定义 preset 的 lens/tool 集合，特别是 `:home` 与 `:coding` 的差异。
-- [test/grass/prompt_test.clj](/Users/mike/projs/main/grass/test/grass/prompt_test.clj)：验证 lens 渲染顺序、budget 截断、policies 始终进入 prompt、visible tools 会随 preset 变化。
-- [test/grass/runtime_reserved_package_test.clj](/Users/mike/projs/main/grass/test/grass/runtime_reserved_package_test.clj)：验证 `package-create!` 与 `grass.core/package-create` 都会拒绝创建或覆盖 `"grass.core"`，并返回 `{:kind :grass/reserved-package-name :package "grass.core"}`。
-- [test/grass/heartbeat_test.clj](/Users/mike/projs/main/grass/test/grass/heartbeat_test.clj)：通过 fake `:run-turn` 执行器，验证一次 heartbeat 真正使用了 assembled prompt 和 preset-scoped dynamic tools，并能记录 tool call events。
+- [test/grass/runtime/core_test.clj](/Users/mike/projs/main/grass/test/grass/runtime/core_test.clj)：验证 `create-runtime` 后 `grass.core` 已处于 `:loaded`，并且导出了预期的 lens / tools。
+- [test/grass/control/preset_test.clj](/Users/mike/projs/main/grass/test/grass/control/preset_test.clj)：验证 4 个预定义 preset 的 lens/tool 集合，特别是 `:home` 与 `:coding` 的差异。
+- [test/grass/perception/prompt_test.clj](/Users/mike/projs/main/grass/test/grass/perception/prompt_test.clj)：验证 lens 渲染顺序、budget 截断、policies 始终进入 prompt、visible tools 会随 preset 变化。
+- [test/grass/runtime/reserved_package_test.clj](/Users/mike/projs/main/grass/test/grass/runtime/reserved_package_test.clj)：验证 `package-create!` 与 `grass.core/package-create` 都会拒绝创建或覆盖 `"grass.core"`，并返回 `{:kind :grass/reserved-package-name :package "grass.core"}`。
+- [test/grass/control/heartbeat_test.clj](/Users/mike/projs/main/grass/test/grass/control/heartbeat_test.clj)：通过 fake `:run-turn` 执行器，验证一次 heartbeat 真正使用了 assembled prompt 和 preset-scoped dynamic tools，并能记录 tool call events。
 
-与此同时，按需更新 [doc/grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-design.md) 和 [doc/intro.md](/Users/mike/projs/main/grass/doc/intro.md)，让文档里的当前状态不再停留在“只有 MVP”。不要在这个里程碑里扩 scope 到 scheduler 或 hook execution；文档更新只服务于已经实现的行为。
+与此同时，按需更新 [doc/runtime/grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-design.md) 和 [doc/intro.md](/Users/mike/projs/main/grass/doc/intro.md)，让文档里的当前状态不再停留在“只有 MVP”。不要在这个里程碑里扩 scope 到 scheduler 或 hook execution；文档更新只服务于已经实现的行为。
 
 ## Concrete Steps
 
@@ -381,6 +389,8 @@ manual heartbeat smoke 如果使用真实 Codex 凭证，最安全的重试方�
 
     :run-turn (fn [{:keys [developer-instructions user-message dynamic-tools on-server-request]}] => {:tool-calls ... :final-response ...})
 
-这样 `test/grass/heartbeat_test.clj` 就可以完全绕过网络，直接验证 heartbeat orchestration 合同。
+这样 [test/grass/control/heartbeat_test.clj](/Users/mike/projs/main/grass/test/grass/control/heartbeat_test.clj) 就可以完全绕过网络，直接验证 heartbeat orchestration 合同。
 
 Revision note: 2026-03-29 / Codex. 根据 review 修正了 4 个关键合同：明确每次 heartbeat 必须新建 thread、把 control state 的持久化边界限制在单 runtime 实例内、规定 preset 在本阶段只直接暴露 `grass.core` tools，以及补全 builtin `grass.core` package record 的精确形状。这样可以避免实现时在 thread 复用、tool exposure 和 builtin package 结构上产生多条岔路。
+
+Revision note: 2026-03-29 / Codex. 计划已更新为“实现进行中”状态：补记了 builtin/preset/perception/heartbeat 已完成的进度，记录了 Codex transport 对 dynamic tool 名称的约束，并把最终采用的 `tool-id + transport-safe name` 双轨表示写入 Decision Log，方便后续贡献者继续扩展真实 heartbeat smoke。

@@ -1,7 +1,5 @@
 (ns grass.runtime.test-runner
-    (:require [clojure.java.io :as io]
-              [clojure.string :as str]
-              [clojure.test :as t]
+    (:require [clojure.test :as t]
               [grass.runtime.manifest :as manifest]
               [grass.runtime.package-store :as package-store]))
 
@@ -74,12 +72,12 @@
                      (if (seq test-namespaces)
                          (let [writer (java.io.StringWriter.)]
                               (binding [*out* writer
-                                       t/*test-out* writer
-                                       t/*report-counters* (ref t/*initial-report-counters*)]
+                                        t/*test-out* writer
+                                        t/*report-counters* (ref t/*initial-report-counters*)]
                                        (with-redefs [t/report (fn [report]
-                                                                 (when (#{:fail :error} (:type report))
-                                                                       (swap! failures conj (failure-detail report)))
-                                                                 (original-report report))]
+                                                                  (when (#{:fail :error} (:type report))
+                                                                        (swap! failures conj (failure-detail report)))
+                                                                  (original-report report))]
                                                     (let [result (apply t/run-tests test-namespaces)]
                                                          (reset! output (str writer))
                                                          result))))

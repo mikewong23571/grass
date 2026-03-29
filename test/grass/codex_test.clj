@@ -2,7 +2,7 @@
     (:require [clojure.test :refer [deftest is]]
               [codex.app-server]
               [codex.app-server.runtime.message.server-requests :as server-requests]
-              [grass.codex :as sut]))
+              [grass.execution.codex :as sut]))
 
 (deftest install-sdk-compat-accepts-current-dynamic-tool-request-shape
          (sut/install-sdk-compat!)

@@ -4,9 +4,9 @@
 
 如果你要看当前结论，优先读：
 
-- [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-mvp.md)
-- [grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-design.md)
-- [grass-runtime-v2-architecture-proposed.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-architecture-proposed.md)
+- [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-mvp.md)
+- [grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-design.md)
+- [grass-runtime-v2-architecture-proposed.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-architecture-proposed.md)
 
 ## Summary
 
@@ -443,7 +443,7 @@ grass.package-loader
 grass.package-test
 grass.tool-index
 grass.tool-api
-grass.codex
+grass.execution.codex
 grass.demo
 ```
 

@@ -9,28 +9,46 @@
        (str "rt_" (random-uuid)))
 
 (defn create-runtime-state
-      [workspace-dir]
-      {:runtime/id (runtime-id)
-       :runtime/workspace-dir workspace-dir
-       :packages {}
-       :tool-registry {}
-       :tool-short-name-index {}
-       :lens-registry {}
-       :hook-handler-registry {}
-       :events []
-       :current-package nil})
+      ([workspace-dir]
+       (create-runtime-state workspace-dir {}))
+      ([workspace-dir {:keys [preset preset-registry notifications policies outbox]
+                       :or {preset :home
+                            preset-registry {}
+                            notifications []
+                            policies []
+                            outbox []}}]
+       {:runtime/id (runtime-id)
+        :runtime/workspace-dir workspace-dir
+        :packages {}
+        :tool-registry {}
+        :tool-short-name-index {}
+        :lens-registry {}
+        :hook-handler-registry {}
+        :events []
+        :current-package nil
+        :preset preset
+        :preset-registry preset-registry
+        :notifications notifications
+        :policies policies
+        :outbox outbox}))
 
 (defn runtime-snapshot
       [runtime]
       @(:state runtime))
 
+(defn event-record
+      [event-type payload]
+      {:event/ts (now)
+       :event/type event-type
+       :event/payload payload})
+
 (defn append-event!
       [runtime event-type payload]
-      (swap! (:state runtime)
-             update :events conj
-             {:event/ts (now)
-              :event/type event-type
-              :event/payload payload}))
+      (let [event (event-record event-type payload)]
+           (swap! (:state runtime)
+                  update :events conj
+                  event)
+           event))
 
 (defn- assert-unique!
        [registry registry-key value kind payload]
@@ -56,9 +74,9 @@
                                            (:tool-registry acc)
                                            (:tools loaded-exports))
                      tool-short-name-index (reduce (fn [index tool-entry]
-                                                      (update index (:tool/name tool-entry) (fnil conj []) (:tool/id tool-entry)))
-                                                  (:tool-short-name-index acc)
-                                                  (:tools loaded-exports))
+                                                       (update index (:tool/name tool-entry) (fnil conj []) (:tool/id tool-entry)))
+                                                   (:tool-short-name-index acc)
+                                                   (:tools loaded-exports))
                      lens-registry (reduce (fn [registry lens-entry]
                                                (assert-unique! registry
                                                                (:lens/name lens-entry)
@@ -68,11 +86,11 @@
                                            (:lens-registry acc)
                                            (:lenses loaded-exports))
                      hook-handler-registry (reduce (fn [registry hook-entry]
-                                                      (update registry (:hook-handler/hook-point hook-entry)
-                                                              (fnil conj [])
-                                                              hook-entry))
-                                                  (:hook-handler-registry acc)
-                                                  (:hook-handlers loaded-exports))]
+                                                       (update registry (:hook-handler/hook-point hook-entry)
+                                                               (fnil conj [])
+                                                               hook-entry))
+                                                   (:hook-handler-registry acc)
+                                                   (:hook-handlers loaded-exports))]
                     (assoc acc
                            :tool-registry tool-registry
                            :tool-short-name-index tool-short-name-index

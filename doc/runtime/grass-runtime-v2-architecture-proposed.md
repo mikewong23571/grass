@@ -1,8 +1,8 @@
 # Grass Runtime v2 Proposed Architecture
 
-这是一份并行架构稿，不替代 [grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-design.md)；目标是把概念收敛成清晰分层，便于后续继续讨论实现。
+这是一份并行架构稿，不替代 [grass-runtime-v2-design.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-design.md)；目标是把概念收敛成清晰分层，便于后续继续讨论实现。
 
-它描述的是我建议的 `完整分层架构`，不是当前 `MVP` 的任务边界。当前 MVP 以 package lifecycle 自生长闭环为主，见 [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-mvp.md)。
+它描述的是我建议的 `完整分层架构`，不是当前 `MVP` 的任务边界。当前 MVP 以 package lifecycle 自生长闭环为主，见 [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-mvp.md)。
 
 ## 核心判断
 

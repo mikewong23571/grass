@@ -71,7 +71,7 @@
         :hook-handler/var (:var export)})
 
 (defn resolve-package-exports
-      [runtime package-name manifest]
+      [_runtime package-name manifest]
       (reduce (fn [acc export]
                   (case (:type export)
                         :tool (update acc :tools conj (resolve-tool-export package-name export))

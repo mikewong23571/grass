@@ -6,22 +6,22 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 ## Purpose / Big Picture
 
-`doc/grass-runtime-v2-mvp.md` 定义的不是“把代码拆得更漂亮”，而是一个用户可观察的最小闭环：Agent 能搜索已有 package，提交一个完整 package spec，运行测试，加载导出项，调用刚加载出来的 tool，观察结果，再继续覆盖同一 package 版本完成下一轮修复。这个闭环一旦成立，Grass 就具备了“能力可以自己长出来并立刻被使用”的最小证明。
+`doc/runtime/grass-runtime-v2-mvp.md` 定义的不是“把代码拆得更漂亮”，而是一个用户可观察的最小闭环：Agent 能搜索已有 package，提交一个完整 package spec，运行测试，加载导出项，调用刚加载出来的 tool，观察结果，再继续覆盖同一 package 版本完成下一轮修复。这个闭环一旦成立，Grass 就具备了“能力可以自己长出来并立刻被使用”的最小证明。
 
 这份计划落地后，一个完全不了解仓库的人应该能用 `math.basic` 这样的示例包证明两件事。第一，`package-create -> package-test -> package-load -> tool-call` 可以从头到尾跑通。第二，runtime 以 fully-qualified `tool-id`，也就是 `"math.basic/adder"` 这样的标识作为稳定身份，而不是依赖全局唯一的短名 tool。这样两个 package 同时导出 `"parse"` 或 `"adder"` 也不会互相覆盖。
 
 ## Progress
 
-- [x] (2026-03-29 10:42Z) 阅读 `.agent/PLANS.md`、`doc/grass-runtime-v2-mvp.md`、现有 MVP 实现文档，以及当前 runtime 与测试代码，确认计划必须建立在现有原型之上而不是从零假设。
+- [x] (2026-03-29 10:42Z) 阅读 `.agent/PLANS.md`、`doc/runtime/grass-runtime-v2-mvp.md`、现有 MVP 实现文档，以及当前 runtime 与测试代码，确认计划必须建立在现有原型之上而不是从零假设。
 - [x] (2026-03-29 10:42Z) 运行 `clojure -M:test` 验证基线；当前仓库测试通过，因此本计划是“从工作原型迁移到正确 MVP 合同”。
 - [x] (2026-03-29 10:42Z) 将原先的纲要式说明重写为正式 ExecPlan，并将计划标题定为 `mvp-impl`。
 - [x] (2026-03-29 10:51Z) 基于 review 修正计划中的关键缺口：补回 `package-read` 的对外接口地位，明确 namespace 污染处理、package 覆盖后的 registry 失效规则，以及 `ctx/:call-tool` 的精确合同。
-- [x] (2026-03-29 10:56Z) 再次收紧计划中的剩余歧义：将 namespace ownership 写成硬约束，明确 repair loop 需清理“旧加载 namespace 与当前声明 namespace 的并集”，并固定 `tool-create` 只保留为 `grass.tools` 中的普通 helper。
+- [x] (2026-03-29 10:56Z) 再次收紧计划中的剩余歧义：将 namespace ownership 写成硬约束，明确 repair loop 需清理“旧加载 namespace 与当前声明 namespace 的并集”，并固定 `tool-create` 只保留为 `grass.execution.tools` 中的普通 helper。
 - [x] (2026-03-29 11:12Z) 将 runtime 拆成 facade + internal helpers：新增 `src/grass/runtime/{state,manifest,package_store,test_runner,loader,dispatch}.clj`，并把顶层 state 切到 package-centric 结构，由 `:packages` 派生 `:tool-registry`、`:tool-short-name-index`、`:lens-registry`、`:hook-handler-registry`。
 - [x] (2026-03-29 11:12Z) 实现新的 manifest/export contract，支持 `:type :tool|:lens|:hook-handler`，兼容 legacy `:tool-name` 读取，并把仓库内 package fixtures 与 `tool-create!` 生成器切到新形状。
 - [x] (2026-03-29 11:12Z) 补齐 MVP 缺失行为：`tool-call` 主路径改为 fully-qualified `tool-id`，保留唯一短名兼容分支并在多匹配时抛 `:grass/ambiguous-tool-name`；`package-read` / `package-search` 返回结构化 export summary；`package-load!` 注册 tool、lens、hook-handler 三类导出。
 - [x] (2026-03-29 11:12Z) 完成 repair-loop 与 namespace cleanup 迁移：同版本覆盖时保留旧 `:package/loaded-namespaces` 以便下一次 test/load 清理旧 namespace，同时覆盖后立即清空已加载导出并重建 derived registries。
-- [x] (2026-03-29 11:12Z) 更新 `grass.tools` 固定 meta-tool 集、`grass.grass` demo prompt、运行时测试与工具层测试；`clojure -M:test` 现为 21 tests / 61 assertions 全绿，并额外跑通一次 `math.basic` 的 create/test/load/tool-call smoke。
+- [x] (2026-03-29 11:12Z) 更新 `grass.execution.tools` 固定 meta-tool 集、`grass.grass` demo prompt、运行时测试与工具层测试；`clojure -M:test` 现为 21 tests / 61 assertions 全绿，并额外跑通一次 `math.basic` 的 create/test/load/tool-call smoke。
 
 ## Surprises & Discoveries
 
@@ -43,7 +43,7 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 - Observation: 旧计划把 `tool-create` 继续算作固定 meta-tool，却漏掉了 `package-read`，这与 MVP 范围文档直接冲突。
   Evidence:
-    [doc/grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-mvp.md) 明确要求六个对外接口包含 `package-read`，而不包含 `tool-create`。
+    [doc/runtime/grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-mvp.md) 明确要求六个对外接口包含 `package-read`，而不包含 `tool-create`。
 
 - Observation: 仅按“当前 manifest 声明的文件扫描 namespace 再 remove-ns”仍然不足以支撑 repair loop，因为上一个版本里已删除或已改名的 namespace 会漏清理。
   Evidence:
@@ -60,7 +60,7 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 ## Decision Log
 
 - Decision: 保留 [src/grass/runtime.clj](/Users/mike/projs/main/grass/src/grass/runtime.clj) 作为公开 facade namespace，同时把内部职责拆到 `src/grass/runtime/` 下的新 helper namespaces。
-  Rationale: [src/grass/tools.clj](/Users/mike/projs/main/grass/src/grass/tools.clj)、[src/grass/grass.clj](/Users/mike/projs/main/grass/src/grass/grass.clj) 和现有测试都直接依赖 `grass.runtime`。保留入口可以在不打断调用方的前提下完成收敛。
+  Rationale: [src/grass/execution/tools.clj](/Users/mike/projs/main/grass/src/grass/execution/tools.clj)、[src/grass/grass.clj](/Users/mike/projs/main/grass/src/grass/grass.clj) 和现有测试都直接依赖 `grass.runtime`。保留入口可以在不打断调用方的前提下完成收敛。
   Date/Author: 2026-03-29 / Codex
 
 - Decision: 以 `tool-id = "<package>/<tool>"` 作为 runtime 内部和 `tool-call` 的唯一稳定标识；裸 `tool-name` 只保留为兼容输入，并且仅在唯一匹配时成功。
@@ -68,11 +68,11 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
   Date/Author: 2026-03-29 / Codex
 
 - Decision: 在本次 MVP 中正式支持 `lens` 和 `hook-handler` 的 manifest contract 与 registry 注册，但不实现 prompt assembly 或 hook execution。
-  Rationale: `doc/grass-runtime-v2-mvp.md` 明确要求它们出现在 contract 中，同时也明确把真正的执行语义排除在当前 MVP 外。
+  Rationale: `doc/runtime/grass-runtime-v2-mvp.md` 明确要求它们出现在 contract 中，同时也明确把真正的执行语义排除在当前 MVP 外。
   Date/Author: 2026-03-29 / Codex
 
 - Decision: `package-read` 必须进入固定的 Codex 可见 meta-tool 集，而 `tool-create` 如果保留，也只能作为兼容 helper 或测试便利接口，不能继续算作 MVP 的固定对外接口。
-  Rationale: `doc/grass-runtime-v2-mvp.md` 已经把 MVP 的六个对外接口写死；如果固定工具集里缺少 `package-read`，Agent 就拿不到检查 package 状态所需的标准入口。
+  Rationale: `doc/runtime/grass-runtime-v2-mvp.md` 已经把 MVP 的六个对外接口写死；如果固定工具集里缺少 `package-read`，Agent 就拿不到检查 package 状态所需的标准入口。
   Date/Author: 2026-03-29 / Codex
 
 - Decision: `package-load!` 必须继续要求 package 已通过最近一次 `package-test!`。
@@ -91,7 +91,7 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
   Rationale: repair loop 依赖 `remove-ns` 清理旧代码；若 namespace 可以跨 package 共享，清理就不再安全。
   Date/Author: 2026-03-29 / Codex
 
-- Decision: `tool-create` 最终保留为 `grass.tools` 中的普通 helper 函数与可选测试便利接口，但不进入固定 meta-tool 集，也不出现在 demo 主路径和 MVP 验收路径中。
+- Decision: `tool-create` 最终保留为 `grass.execution.tools` 中的普通 helper 函数与可选测试便利接口，但不进入固定 meta-tool 集，也不出现在 demo 主路径和 MVP 验收路径中。
   Rationale: 这样既能保留仓库里已有的简化构造能力，又不会继续污染 MVP 对外合同。
   Date/Author: 2026-03-29 / Codex
 
@@ -117,7 +117,7 @@ This document must be maintained in accordance with [.agent/PLANS.md](/Users/mik
 
 当前原型已经支持基础生命周期。`create-runtime` 创建一个带 atom state 的 runtime；`package-create!` 负责校验 files 并写入 workspace；`package-test!` 通过 `load-file` 加载 entry 和 test files，再调用 `clojure.test`；`package-load!` 解析 export var 并写入 `:tool-index`；`tool-call` 通过短名查找已加载 tool 并传入 `ctx` 调用。`package-read` 与 `package-search` 目前也已经存在，但返回的信息还偏薄。
 
-Codex 可见的顶层 meta-tools 定义在 [src/grass/tools.clj](/Users/mike/projs/main/grass/src/grass/tools.clj) 中。当前实现暴露的是 `package-create`、`package-test`、`package-load`、`tool-call`、`package-search`、`tool-create`，但目标 MVP 合同要求固定对外接口是 `package-create`、`package-test`、`package-load`、`tool-call`、`package-read`、`package-search`。这意味着计划必须把 `package-read` 提升进固定工具集，并把 `tool-create` 降级为非 MVP 的兼容 helper。与此同时，[src/grass/grass.clj](/Users/mike/projs/main/grass/src/grass/grass.clj) 里的 demo prompt 还在要求模型使用裸 `tool-name` 调 `tool-call`，这与目标 MVP 合同也不一致。
+Codex 可见的顶层 meta-tools 定义在 [src/grass/execution/tools.clj](/Users/mike/projs/main/grass/src/grass/execution/tools.clj) 中。当前实现暴露的是 `package-create`、`package-test`、`package-load`、`tool-call`、`package-search`、`tool-create`，但目标 MVP 合同要求固定对外接口是 `package-create`、`package-test`、`package-load`、`tool-call`、`package-read`、`package-search`。这意味着计划必须把 `package-read` 提升进固定工具集，并把 `tool-create` 降级为非 MVP 的兼容 helper。与此同时，[src/grass/grass.clj](/Users/mike/projs/main/grass/src/grass/grass.clj) 里的 demo prompt 还在要求模型使用裸 `tool-name` 调 `tool-call`，这与目标 MVP 合同也不一致。
 
 测试主要在 [test/grass/runtime_test.clj](/Users/mike/projs/main/grass/test/grass/runtime_test.clj) 与 [test/grass/tools_test.clj](/Users/mike/projs/main/grass/test/grass/tools_test.clj)。这些测试证明当前原型是“能跑的”，但也把旧合同固化了下来：manifest 仍使用 `:tool-name`，`package-load!` 返回的是短名列表，`tool-call` 也是通过 `{:tool-name "adder"}` 来触发。
 
@@ -143,7 +143,7 @@ Codex 可见的顶层 meta-tools 定义在 [src/grass/tools.clj](/Users/mike/pro
      :events [...]
      :current-package nil}
 
-manifest parsing 也要在这一阶段切到目标合同。主形状采用 [doc/grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-mvp.md) 中定义的 export 形式，也就是每个 export 都有 `:type`、`:name`、`:var`、`:description`；tool 额外要求 `:input-schema`，hook-handler 额外要求 `:hook-point`。迁移阶段可以临时接受 legacy `:tool-name` 并把它规范化成 `{:type :tool :name ...}`，但本仓库中的 fixtures、demo package 和 `tool-create` 生成的 manifest 必须在本里程碑内全部改成新形状，不能让双格式长期共存。
+manifest parsing 也要在这一阶段切到目标合同。主形状采用 [doc/runtime/grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-mvp.md) 中定义的 export 形式，也就是每个 export 都有 `:type`、`:name`、`:var`、`:description`；tool 额外要求 `:input-schema`，hook-handler 额外要求 `:hook-point`。迁移阶段可以临时接受 legacy `:tool-name` 并把它规范化成 `{:type :tool :name ...}`，但本仓库中的 fixtures、demo package 和 `tool-create` 生成的 manifest 必须在本里程碑内全部改成新形状，不能让双格式长期共存。
 
 `package-create!` 也要顺手升级。它除了写文件以外，还要把解析后的 manifest 存进 package state、记录新的 declared namespace 集、校验这些 namespace 不与其他 package 冲突、清掉同版本 package 旧的 load data、把 package status 重置为 `:created`、更新 `:current-package`，并记录 `:package-created` event。这里的“清掉旧 load data”不是只清 package record 里的几个字段，而是要立即触发一次 derived registry rebuild，使这个 package 之前注册过的 tools、lenses、hook-handlers 立刻从顶层 registry 中消失，直到它重新通过测试并再次 `package-load!`。它仍然必须保持 overwrite-friendly，也就是说对同一 package 和 version 重复调用依然是幂等覆盖，而不是强行要求新版本号。
 
@@ -173,19 +173,19 @@ manifest parsing 也要在这一阶段切到目标合同。主形状采用 [doc/
 
 runtime invocation context 也要同步切换。`ctx` 里的 `:call-tool` 合同明确固定为 `(fn [tool-ref arguments] ...)`，其中 `tool-ref` 是字符串；如果传 fully-qualified `tool-id`，直接按主路径解析；如果传短名，则走兼容分支并可能抛出歧义错误。仓库内所有新示例和新测试都应优先使用 fully-qualified ID，避免继续把短名当主路径。与此同时，`ctx` 中的 `:package-create`、`:package-test`、`:package-load`、`:package-read`、`:package-search` 仍然保留，确保 package 内部逻辑可以参与自生长闭环。
 
-[src/grass/tools.clj](/Users/mike/projs/main/grass/src/grass/tools.clj) 也必须跟着更新。固定对外 meta-tool 集调整为 `package-create`、`package-test`、`package-load`、`tool-call`、`package-read`、`package-search`。`tool-call` 的 schema 要以 `tool-id` 作为主要输入字段，把 `tool-name` 降为可选兼容字段。`normalize-meta-tool-arguments` 需要把 `toolId`、`tool-id` 等 wire 变体归一化到 `:tool-id`。`tool-create!` 保留为 `grass.tools` 中的普通 helper 函数，可用于局部测试或便利构造，但必须从 `meta-tool-definitions` 的固定对外集合中移除；同时它生成的 package manifest 也要切到 `{:type :tool :name ...}` 形状，而不是继续生成 legacy `:tool-name`。
+[src/grass/execution/tools.clj](/Users/mike/projs/main/grass/src/grass/execution/tools.clj) 也必须跟着更新。固定对外 meta-tool 集调整为 `package-create`、`package-test`、`package-load`、`tool-call`、`package-read`、`package-search`。`tool-call` 的 schema 要以 `tool-id` 作为主要输入字段，把 `tool-name` 降为可选兼容字段。`normalize-meta-tool-arguments` 需要把 `toolId`、`tool-id` 等 wire 变体归一化到 `:tool-id`。`tool-create!` 保留为 `grass.execution.tools` 中的普通 helper 函数，可用于局部测试或便利构造，但必须从 `meta-tool-definitions` 的固定对外集合中移除；同时它生成的 package manifest 也要切到 `{:type :tool :name ...}` 形状，而不是继续生成 legacy `:tool-name`。
 
 最后把 [src/grass/grass.clj](/Users/mike/projs/main/grass/src/grass/grass.clj) 的 demo prompt 改掉，明确要求 Codex 用 `tool-id "demo.adder/adder"` 来调用 `tool-call`。否则仓库里的交互式演示会继续向外传递旧合同。
 
 ### Milestone 4: 用可重复验证的场景证明整个 MVP 闭环，并收紧文档
 
-这个里程碑结束后，一个新接手的人只看这份计划和仓库，就能看到 MVP 真实跑通。用户可见结果是：测试和文档都明确展示 `doc/grass-runtime-v2-mvp.md` 里的闭环，而且不是只证明 happy path，还证明“失败后覆盖同版本再修复”的循环。完成后先跑完整测试，再跑一个小型本地场景，通过公开 API 完成 create、test、load、call。
+这个里程碑结束后，一个新接手的人只看这份计划和仓库，就能看到 MVP 真实跑通。用户可见结果是：测试和文档都明确展示 `doc/runtime/grass-runtime-v2-mvp.md` 里的闭环，而且不是只证明 happy path，还证明“失败后覆盖同版本再修复”的循环。完成后先跑完整测试，再跑一个小型本地场景，通过公开 API 完成 create、test、load、call。
 
 把 [test/grass/runtime_test.clj](/Users/mike/projs/main/grass/test/grass/runtime_test.clj) 扩成两个明确的 end-to-end 场景。第一个是 happy-path 的 `math.basic`，导出 `math.basic/adder`，证明 create、test、load、read、search、tool-call 全链路。第二个是 repair-loop 场景：先创建一个测试失败的 package，再通过 `package-create!` 覆盖同一版本，重新 `package-test!` 直到通过，然后 `package-load!` 并成功调用。这是“observe result -> package-create again”最直接的证明。
 
 同时扩展 [test/grass/tools_test.clj](/Users/mike/projs/main/grass/test/grass/tools_test.clj)，让 Codex 可见的 dynamic tool layer 也证明同样的合同。新增或改造的测试至少要覆盖 `package-read` 已经进入固定 meta-tool 集、`tool-create` 已经不在固定对外集合里、`tool-call` 的 `tool-id` 参数归一化、通过 meta-tool registry 的成功 dispatch，以及 unknown tool / ambiguous tool 的干净失败响应。
 
-代码与测试通过后，只在必要时回写 [doc/grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-mvp.md) 的措辞性澄清，不要借机扩 scope。若 [doc/intro.md](/Users/mike/projs/main/grass/doc/intro.md) 对 implementation plan 的描述已经过时，也要同步改成与本计划一致。
+代码与测试通过后，只在必要时回写 [doc/runtime/grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-mvp.md) 的措辞性澄清，不要借机扩 scope。若 [doc/intro.md](/Users/mike/projs/main/grass/doc/intro.md) 对 implementation plan 的描述已经过时，也要同步改成与本计划一致。
 
 ## Concrete Steps
 
@@ -252,7 +252,7 @@ runtime invocation context 也要同步切换。`ctx` 里的 `:call-tool` 合同
 
 本计划各阶段最安全的重试策略是：把失败的命令放到一个新的 JVM 进程里重新执行。原因不是 `package-test!` 自己会起新进程，而是 runtime 的实现依赖 `load-file`，因此当前进程中的 namespace 会被保留下来。如果某个 smoke run 留下了 `.grass-runtime-smoke` 或 `.grass-runtime/` 里的半成品目录，只删除这次实验用到的 workspace，再重跑即可，不要清理无关 package。
 
-迁移过程中如果测试开始连锁失败，优先修最早破掉的合同，而不是一次性到处补丁。实践顺序应当是：先改 manifest fixtures、namespace ownership 校验和 parser，再改 loader / test-runner 与 registry rebuild，再改 dispatch，最后再改 `grass.tools` 的 wire schema 和 demo prompt。这样即使中途停下，公开 facade 也仍然有较强的一致性。
+迁移过程中如果测试开始连锁失败，优先修最早破掉的合同，而不是一次性到处补丁。实践顺序应当是：先改 manifest fixtures、namespace ownership 校验和 parser，再改 loader / test-runner 与 registry rebuild，再改 dispatch，最后再改 `grass.execution.tools` 的 wire schema 和 demo prompt。这样即使中途停下，公开 facade 也仍然有较强的一致性。
 
 ## Artifacts and Notes
 
@@ -377,7 +377,7 @@ runtime invocation context 也要同步切换。`ctx` 里的 `:call-tool` 合同
     (package-list runtime)
     (tool-call runtime {:tool-id "math.basic/adder" :arguments {:a 1 :b 2} :session {...}})
 
-在 [src/grass/tools.clj](/Users/mike/projs/main/grass/src/grass/tools.clj) 中继续暴露这组固定 meta-tools 给 Codex：
+在 [src/grass/execution/tools.clj](/Users/mike/projs/main/grass/src/grass/execution/tools.clj) 中继续暴露这组固定 meta-tools 给 Codex：
 
     "package-create"
     "package-test"
@@ -386,6 +386,6 @@ runtime invocation context 也要同步切换。`ctx` 里的 `:call-tool` 合同
     "package-read"
     "package-search"
 
-其中 `tool-call` 的 schema 必须把 `tool-id` 作为主身份字段。`tool-create` 明确保留为 `grass.tools` 中的普通 helper，不进入固定对外 meta-tool 集，但它生成的仍必须是符合新 manifest contract 的单 tool package。
+其中 `tool-call` 的 schema 必须把 `tool-id` 作为主身份字段。`tool-create` 明确保留为 `grass.execution.tools` 中的普通 helper，不进入固定对外 meta-tool 集，但它生成的仍必须是符合新 manifest contract 的单 tool package。
 
 Revision note: 2026-03-29 / Codex. 本次 revision 将 ExecPlan 从“待执行设计”更新为“已实现状态”：补充了 runtime/helper 模块拆分、package-centric state、fully-qualified `tool-id` dispatch、namespace cleanup、meta-tool 合同迁移、测试与 smoke 验证结果，并记录了 overwrite 保留 `:package/loaded-namespaces` 与 `clojure.test` output capture 这两个实现中实际出现的关键决策，原因是后续贡献者需要从文档直接理解当前代码为何这样组织。

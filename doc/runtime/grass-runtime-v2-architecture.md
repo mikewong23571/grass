@@ -1,6 +1,6 @@
 # Grass Runtime v2 Architecture Diagram
 
-这份图稿描述的是 `完整 v2 目标架构`，不是当前 `MVP` 范围。当前 MVP 以 package lifecycle 自生长闭环为主，见 [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/grass-runtime-v2-mvp.md)。
+这份图稿描述的是 `完整 v2 目标架构`，不是当前 `MVP` 范围。当前 MVP 以 package lifecycle 自生长闭环为主，见 [grass-runtime-v2-mvp.md](/Users/mike/projs/main/grass/doc/runtime/grass-runtime-v2-mvp.md)。
 
 ## 系统全景
 
