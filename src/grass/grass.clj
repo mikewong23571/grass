@@ -74,8 +74,8 @@
     {}))
 
 (defn run-demo
-  "Start a Codex app-server session, register meta-tools, create a host-side
-   tool through tool-create, then invoke it through tool-call."
+  "Start a Codex app-server session, register package meta-tools, then have
+   Codex create, test, load, and invoke a package export."
   ([]
    (run-demo {}))
   ([{:keys [lhs rhs model client-info]

@@ -200,9 +200,9 @@
   (let [tool-name (:name request)
         arguments (normalize-meta-tool-arguments tool-name (:arguments request))]
     (if-let [tool (get-in registry [:tools-by-name tool-name])]
-    (try
+      (try
         (coerce-tool-response ((:handler tool) arguments))
-      (catch Throwable t
-        (failure-response (or (.getMessage t)
-                              (str "Dynamic tool " tool-name " failed")))))
+        (catch Throwable t
+          (failure-response (or (.getMessage t)
+                                (str "Dynamic tool " tool-name " failed")))))
       (failure-response (str "Unknown dynamic tool: " tool-name)))))
