@@ -1,5 +1,7 @@
 (ns grass.runtime.lifecycle.dispatch
-    (:require [grass.runtime.lifecycle.hooks :as hooks]
+    (:require [grass.runtime.lifecycle.api :as api]
+              [grass.runtime.lifecycle.hooks :as hooks]
+              [grass.runtime.lifecycle.observability :as observability]
               [grass.runtime.state :as state]))
 
 (defn- unresolved-tool-var-error
@@ -22,25 +24,27 @@
         (catch clojure.lang.ExceptionInfo e
                (if (= :grass/unresolved-tool-var (:kind (ex-data e)))
                    (throw e)
-                   (throw (ex-info (str "Error while resolving tool var " tool-var)
-                                   {:kind :grass/tool-resolve-failed
-                                    :package (:package/name tool-entry)
-                                    :tool-id (:tool/id tool-entry)
-                                    :tool-name (:tool/name tool-entry)
-                                    :tool-var tool-var
-                                    :cause-message (or (.getMessage e)
-                                                       "tool resolution failed")}
-                                   e))))
+                   (let [failure (observability/throwable-summary e :dispatch/tool-resolve)]
+                        (throw (ex-info (str "Error while resolving tool var " tool-var)
+                                        {:kind :grass/tool-resolve-failed
+                                         :package (:package/name tool-entry)
+                                         :tool-id (:tool/id tool-entry)
+                                         :tool-name (:tool/name tool-entry)
+                                         :tool-var tool-var
+                                         :cause-message (:message failure)
+                                         :failure failure}
+                                        e)))))
         (catch Throwable t
-               (throw (ex-info (str "Error while resolving tool var " tool-var)
-                               {:kind :grass/tool-resolve-failed
-                                :package (:package/name tool-entry)
-                                :tool-id (:tool/id tool-entry)
-                                :tool-name (:tool/name tool-entry)
-                                :tool-var tool-var
-                                :cause-message (or (.getMessage t)
-                                                   "tool resolution failed")}
-                               t)))))
+               (let [failure (observability/throwable-summary t :dispatch/tool-resolve)]
+                    (throw (ex-info (str "Error while resolving tool var " tool-var)
+                                    {:kind :grass/tool-resolve-failed
+                                     :package (:package/name tool-entry)
+                                     :tool-id (:tool/id tool-entry)
+                                     :tool-name (:tool/name tool-entry)
+                                     :tool-var tool-var
+                                     :cause-message (:message failure)
+                                     :failure failure}
+                                    t))))))
 
 (defn resolve-tool-target
       [snapshot {:keys [tool-id tool-name]}]
@@ -72,28 +76,6 @@
        (throw (ex-info "tool-call requires tool-id or tool-name"
                        {:kind :grass/invalid-tool-call}))))
 
-(defn runtime-context
-      [runtime session]
-      {:runtime runtime
-       :session session
-       :call-tool (fn [tool-ref arguments]
-                      ((requiring-resolve 'grass.runtime/tool-call)
-                       runtime
-                       {:tool-id (when (and (string? tool-ref) (re-find #"/" tool-ref)) tool-ref)
-                        :tool-name (when (and (string? tool-ref) (not (re-find #"/" tool-ref))) tool-ref)
-                        :arguments arguments
-                        :session session}))
-       :package-create #((requiring-resolve 'grass.runtime/package-create!) runtime %)
-       :package-test #((requiring-resolve 'grass.runtime/package-test!) runtime %)
-       :package-load #((requiring-resolve 'grass.runtime/package-load!) runtime %)
-       :package-read #((requiring-resolve 'grass.runtime/package-read) runtime %)
-       :package-search #((requiring-resolve 'grass.runtime/package-search) runtime (:query %))
-       :switch-preset #((requiring-resolve 'grass.runtime/switch-preset!) runtime %)
-       :runtime-inspect #((requiring-resolve 'grass.runtime/runtime-inspect) runtime %)
-       :notify #((requiring-resolve 'grass.runtime/notify!) runtime %)
-       :enqueue-notification #((requiring-resolve 'grass.runtime/enqueue-notification!) runtime %)
-       :mark-notification #((requiring-resolve 'grass.runtime/mark-notification!) runtime %)})
-
 (defn invoke-tool
       [runtime {:keys [arguments session] :as request}]
       (let [snapshot (state/runtime-snapshot runtime)
@@ -111,7 +93,7 @@
                               :session session
                               :payload base-payload})
            (try
-            (let [result ((var-get resolved) (runtime-context runtime session) normalized-arguments)]
+            (let [result ((var-get resolved) (api/build-tool-api runtime session) normalized-arguments)]
                  (state/append-event! runtime
                                       :tool-called
                                       base-payload)

@@ -1,4 +1,5 @@
-(ns grass.runtime.state)
+(ns grass.runtime.state
+    (:require [grass.runtime.lifecycle.contracts :as contracts]))
 
 (def recent-event-limit 200)
 
@@ -30,23 +31,24 @@
                             policies []
                             outbox []
                             heartbeat default-heartbeat-state}}]
-       {:runtime/id (runtime-id)
-        :runtime/workspace-dir workspace-dir
-        :packages {}
-        :tool-registry {}
-        :tool-short-name-index {}
-        :lens-registry {}
-        :hook-point-registry hook-point-registry
-        :hook-handler-registry {}
-        :event-seq 0
-        :events []
-        :current-package nil
-        :preset preset
-        :preset-registry preset-registry
-        :notifications notifications
-        :policies policies
-        :outbox outbox
-        :heartbeat (merge default-heartbeat-state heartbeat)}))
+       (contracts/assert-runtime-state!
+        {:runtime/id (runtime-id)
+         :runtime/workspace-dir workspace-dir
+         :packages {}
+         :tool-registry {}
+         :tool-short-name-index {}
+         :lens-registry {}
+         :hook-point-registry hook-point-registry
+         :hook-handler-registry {}
+         :event-seq 0
+         :events []
+         :current-package nil
+         :preset preset
+         :preset-registry preset-registry
+         :notifications notifications
+         :policies policies
+         :outbox outbox
+         :heartbeat (merge default-heartbeat-state heartbeat)})))
 
 (defn runtime-snapshot
       [runtime]
@@ -59,7 +61,12 @@
 
 (defn update-runtime!
       [runtime f & args]
-      (let [updated-state (apply swap! (:state runtime) f args)]
+      (contracts/assert-runtime-handle! runtime)
+      (let [updated-state (swap! (:state runtime)
+                                 (fn [current-state]
+                                     (let [validated-state (contracts/assert-runtime-state! current-state)
+                                           next-state (apply f validated-state args)]
+                                          (contracts/assert-runtime-state! next-state))))]
            (persist-runtime! runtime)
            updated-state))
 
@@ -190,7 +197,7 @@
                                        :max-iterations max-iterations})))))
 
 (defn record-heartbeat-loop-stopped!
-      [runtime {:keys [status iterations reason]}]
+      [runtime {:keys [status iterations reason failure]}]
       (update-runtime!
        runtime
        (fn [current-state]
@@ -201,8 +208,10 @@
                               {:status status
                                :next-run-at nil})))
                (append-event-to-state :heartbeat-loop-stopped
-                                      {:iterations iterations
-                                       :reason reason})))))
+                                      (cond-> {:iterations iterations
+                                               :reason reason}
+                                              failure
+                                              (assoc :failure failure)))))))
 
 (defn- assert-unique!
        [registry registry-key value kind payload]

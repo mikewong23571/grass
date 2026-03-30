@@ -1,5 +1,7 @@
 (ns grass.runtime.lifecycle.hooks
-    (:require [grass.runtime.state :as state]))
+    (:require [grass.runtime.lifecycle.api :as api]
+              [grass.runtime.lifecycle.observability :as observability]
+              [grass.runtime.state :as state]))
 
 (defn default-hook-points
       []
@@ -54,22 +56,6 @@
            (sort-by (juxt :hook-handler/export-name :hook-handler/name))
            vec))
 
-(defn- runtime-view
-       [runtime]
-       (let [snapshot (state/runtime-snapshot runtime)]
-            {:runtime/id (:runtime/id snapshot)
-             :runtime/workspace-dir (:runtime/workspace-dir snapshot)
-             :preset (:preset snapshot)}))
-
-(defn hook-context
-      [runtime session hook-point]
-      {:runtime (runtime-view runtime)
-       :session session
-       :hook-point hook-point
-       :runtime-inspect #((requiring-resolve 'grass.runtime/runtime-inspect) runtime (or % {}))
-       :runtime-snapshot #(state/runtime-snapshot runtime)
-       :notify #((requiring-resolve 'grass.runtime/notify!) runtime %)})
-
 (defn- fired-event-payload
        [hook-point handler payload]
        {:hook-point hook-point
@@ -82,11 +68,12 @@
 
 (defn- failed-event-payload
        [hook-point handler throwable]
-       {:hook-point hook-point
-        :hook-handler/name (:hook-handler/name handler)
-        :package (:package/name handler)
-        :message (or (.getMessage throwable)
-                     (str (class throwable)))})
+       (let [failure (observability/throwable-summary throwable :hooks/hook-failed)]
+            {:hook-point hook-point
+             :hook-handler/name (:hook-handler/name handler)
+             :package (:package/name handler)
+             :message (:message failure)
+             :failure failure}))
 
 (defn record-hook-failure!
       [runtime hook-point handler throwable]
@@ -99,7 +86,7 @@
       (let [snapshot (state/runtime-snapshot runtime)
             _ (validate-runtime-hook-point! snapshot hook-point)
             handlers (hook-handlers-for snapshot hook-point)
-            context (hook-context runtime session hook-point)]
+            context (api/build-hook-api runtime session hook-point)]
            (reduce (fn [acc handler]
                        (try
                         ((var-get (requiring-resolve (:hook-handler/var handler))) context payload)

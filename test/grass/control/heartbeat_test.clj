@@ -100,7 +100,8 @@
               (is (= "boom" (:last-error heartbeat-state)))
               (is (string? (:last-started-at heartbeat-state)))
               (is (string? (:last-finished-at heartbeat-state)))
-              (is (= {:class "clojure.lang.ExceptionInfo"
+              (is (= {:boundary :heartbeat/run
+                      :class "clojure.lang.ExceptionInfo"
                       :message "boom"
                       :data {:kind :test/boom}}
                      (get-in failed-event [:event/payload :failure])))

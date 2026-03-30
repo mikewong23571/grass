@@ -1,5 +1,7 @@
 (ns grass.runtime.lifecycle.restore
     (:require [grass.runtime.builtin :as builtin]
+              [grass.runtime.lifecycle.contracts :as contracts]
+              [grass.runtime.lifecycle.observability :as observability]
               [grass.runtime.loader :as loader]
               [grass.runtime.manifest :as manifest]
               [grass.runtime.package-store :as package-store]
@@ -14,11 +16,14 @@
 (defn- restore-failure-data
        [phase throwable default-message]
        (let [data (ex-data throwable)]
-            (merge {:message (or (.getMessage throwable) default-message)
-                    :phase phase
-                    :kind (or (:kind data)
-                              :grass/package-restore-failed)}
-                   (dissoc data :kind))))
+            (observability/merge-throwable-summary
+             (merge {:message (or (.getMessage throwable) default-message)
+                     :phase phase
+                     :kind (or (:kind data)
+                               :grass/package-restore-failed)}
+                    (dissoc data :kind))
+             throwable
+             :restore/package)))
 
 (defn- restore-failed-package-state
        [persisted-package failure]
@@ -265,12 +270,19 @@
 
 (defn- normalize-restored-heartbeat
        [heartbeat]
-       (let [normalized (state/normalize-heartbeat-state heartbeat)]
-            (if (= :running (:status normalized))
-                (assoc normalized
-                       :status :stopped
-                       :next-run-at nil)
-                normalized)))
+       (let [heartbeat (or heartbeat state/default-heartbeat-state)]
+            (when-not (map? heartbeat)
+                      (throw (ex-info "Invalid restored heartbeat state"
+                                      {:kind :grass/invalid-runtime-state
+                                       :path [:heartbeat]
+                                       :expected "map"
+                                       :value heartbeat})))
+            (let [normalized (state/normalize-heartbeat-state heartbeat)]
+                 (if (= :running (:status normalized))
+                     (assoc normalized
+                            :status :stopped
+                            :next-run-at nil)
+                     normalized))))
 
 (defn restore-runtime-state
       [runtime blank-state persisted-data]
@@ -305,4 +317,5 @@
                                                                        (:packages state-with-record-failures))]
            (-> state-after-reload-events
                (assoc :packages reloaded-packages)
-               state/assoc-derived-registries)))
+               state/assoc-derived-registries
+               contracts/assert-runtime-state!)))

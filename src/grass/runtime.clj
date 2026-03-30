@@ -4,6 +4,7 @@
               [grass.control.notification :as notification]
               [grass.control.preset :as preset-control]
               [grass.runtime.builtin :as builtin]
+              [grass.runtime.lifecycle.contracts :as contracts]
               [grass.runtime.lifecycle.dispatch :as dispatch]
               [grass.runtime.lifecycle.hooks :as hooks]
               [grass.runtime.loader :as loader]
@@ -140,13 +141,16 @@
                             :persist! #(persistence/save-runtime! @runtime-ref))
              persisted (persistence/load-runtime-data workspace-dir)]
             (preset-control/resolve-preset {:preset-registry preset-registry} preset-id)
+            (contracts/assert-runtime-state! base-state)
             (vreset! runtime-ref runtime)
+            (contracts/assert-runtime-handle! runtime)
             (if persisted
                 (do
                  (reset! (:state runtime)
                          (persistence/restore-runtime-state runtime base-state persisted))
                  (persistence/save-runtime! runtime))
                 (persistence/save-runtime! runtime))
+            (contracts/assert-runtime-handle! runtime)
             runtime)))
 
 (defn runtime-snapshot

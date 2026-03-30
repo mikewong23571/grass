@@ -1,6 +1,7 @@
 (ns grass.control.scheduler
     (:require [grass.control.heartbeat :as heartbeat]
               [grass.runtime :as runtime]
+              [grass.runtime.lifecycle.observability :as observability]
               [grass.runtime.state :as state])
     (:import (java.util.concurrent RejectedExecutionException ScheduledFuture ScheduledThreadPoolExecutor ThreadFactory TimeUnit)))
 
@@ -14,15 +15,23 @@
              (not= ::timeout (deref stop-signal interval-ms ::timeout))))
 
 (defn- finish-loop!
-       [runtime status iterations reason]
-       (state/record-heartbeat-loop-stopped!
-        runtime
-        {:status status
-         :iterations iterations
-         :reason reason})
-       {:iterations iterations
-        :heartbeat (:heartbeat (runtime/runtime-snapshot runtime))
-        :reason reason})
+       ([runtime status iterations reason]
+        (finish-loop! runtime status iterations reason nil))
+       ([runtime status iterations reason throwable]
+        (let [failure (when throwable
+                            (observability/throwable-summary throwable :scheduler/run))]
+             (state/record-heartbeat-loop-stopped!
+              runtime
+              (cond-> {:status status
+                       :iterations iterations
+                       :reason reason}
+                      failure
+                      (assoc :failure failure)))
+             (cond-> {:iterations iterations
+                      :heartbeat (:heartbeat (runtime/runtime-snapshot runtime))
+                      :reason reason}
+                     failure
+                     (assoc :failure failure)))))
 
 (defn run-heartbeat-loop!
       [runtime {:keys [interval-ms
@@ -80,19 +89,14 @@
                                       :results (conj results result)
                                       :interval-ms interval-ms)))))
             (catch Throwable t
-                   (finish-loop! runtime :stopped @iterations* :failed)
+                   (finish-loop! runtime :stopped @iterations* :failed t)
                    (throw t)))))
 
 (defn heartbeat-loop-running?
       [runtime]
       (let [entry @(:scheduler runtime)]
            (boolean (and entry
-                         (not @(:closed? entry))
-                         (or @(:running? entry)
-                             @(:waiting? entry)
-                             (let [scheduled-task ^ScheduledFuture @(:scheduled-task entry)]
-                                  (and scheduled-task
-                                       (not (.isDone scheduled-task)))))))))
+                         (not @(:closed? entry))))))
 
 (defn- daemon-thread-factory
        [thread-name-prefix]
@@ -109,21 +113,25 @@
              (.setRemoveOnCancelPolicy true)))
 
 (defn- complete-async-loop!
-       [runtime entry status reason]
-       (when (compare-and-set! (:closed? entry) false true)
-             (when-let [scheduled-task ^ScheduledFuture @(:scheduled-task entry)]
-                       (.cancel scheduled-task false))
-             (.shutdown ^ScheduledThreadPoolExecutor (:executor entry))
-             (state/record-heartbeat-loop-stopped!
-              runtime
-              {:status status
-               :iterations @(:iterations entry)
-               :reason reason})
-             (swap! (:scheduler runtime)
-                    (fn [current]
-                        (if (= (:id current) (:id entry))
-                            nil
-                            current)))))
+       ([runtime entry status reason]
+        (complete-async-loop! runtime entry status reason nil))
+       ([runtime entry status reason throwable]
+        (when (compare-and-set! (:closed? entry) false true)
+              (when-let [scheduled-task ^ScheduledFuture @(:scheduled-task entry)]
+                        (.cancel scheduled-task false))
+              (.shutdown ^ScheduledThreadPoolExecutor (:executor entry))
+              (state/record-heartbeat-loop-stopped!
+               runtime
+               (cond-> {:status status
+                        :iterations @(:iterations entry)
+                        :reason reason}
+                       throwable
+                       (assoc :failure (observability/throwable-summary throwable :scheduler/run))))
+              (swap! (:scheduler runtime)
+                     (fn [current]
+                         (if (= (:id current) (:id entry))
+                             nil
+                             current))))))
 
 (defn- schedule-next-run!
        [runtime entry delay-ms runnable]
@@ -135,9 +143,9 @@
                                                   TimeUnit/MILLISECONDS)]
                        (reset! (:scheduled-task entry) scheduled-task)
                        scheduled-task)
-                  (catch RejectedExecutionException _
+                  (catch RejectedExecutionException e
                          (when-not @(:closed? entry)
-                                   (complete-async-loop! runtime entry :stopped :failed))
+                                   (complete-async-loop! runtime entry :stopped :failed e))
                          nil))))
 
 (defn- start-sleep-thread!
@@ -150,8 +158,8 @@
                                           (if (sleep-fn interval-ms (:stop-signal entry))
                                               (complete-async-loop! runtime entry :stopped :stop-requested)
                                               (schedule-next-run! runtime entry 0 @(:run-once entry)))
-                                          (catch Throwable _
-                                                 (complete-async-loop! runtime entry :stopped :failed))
+                                          (catch Throwable t
+                                                 (complete-async-loop! runtime entry :stopped :failed t))
                                           (finally
                                            (reset! (:waiting? entry) false)
                                            (reset! (:wait-thread entry) nil))))
@@ -228,8 +236,8 @@
 
                                                               :else
                                                               (complete-async-loop! runtime entry :idle :completed))))
-                                                    (catch Throwable _
-                                                           (complete-async-loop! runtime entry :stopped :failed))
+                                                    (catch Throwable t
+                                                           (complete-async-loop! runtime entry :stopped :failed t))
                                                     (finally
                                                      (reset! (:running? entry) false)
                                                      (when (and (realized? stop-signal)

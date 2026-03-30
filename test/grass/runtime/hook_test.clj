@@ -1,5 +1,6 @@
 (ns grass.runtime.hook-test
-    (:require [clojure.test :refer [deftest is testing]]
+    (:require [clojure.edn :as edn]
+              [clojure.test :refer [deftest is testing]]
               [grass.control.heartbeat :as heartbeat]
               [grass.runtime :as runtime]
               [grass.runtime.lifecycle.hooks :as hooks]
@@ -146,7 +147,18 @@
                    (is (= "boom" (.getMessage error)))
                    (is (= :demo/boom (:kind (ex-data error))))
                    (is (= [:hook-failed]
-                          (recent-event-types host-runtime 1))))))
+                          (recent-event-types host-runtime 1)))
+                   (is (= {:hook-point :tool-failed
+                           :hook-handler/name "hook.fail.error/observe-failure"
+                           :package "hook.fail.error"
+                           :message "hook boom"
+                           :failure {:boundary :hooks/hook-failed
+                                     :class "java.lang.AssertionError"
+                                     :message "hook boom"}}
+                          (-> (runtime/runtime-snapshot host-runtime)
+                              :events
+                              last
+                              :event/payload))))))
 
 (deftest hook-failures-are-recorded-but-the-main-tool-result-still-returns
          (let [host-runtime (support/temp-runtime)
@@ -203,6 +215,44 @@
               (is (= 1
                      (count (filter #(= :tool-called (:event/type %))
                                     (:events (runtime/runtime-snapshot host-runtime))))))))
+
+(deftest hook-callbacks-receive-only-the-supported-hook-api
+         (let [host-runtime (support/temp-runtime)
+               files (support/package-files
+                      {:package-name "hook.ctx"
+                       :description "Hook callback API inspector"
+                       :entry-ns 'grass.testpkg.hook.ctx
+                       :entry-file "src/grass/testpkg/hook/ctx.clj"
+                       :entry-source "(ns grass.testpkg.hook.ctx)\n\n(defn echo-tool [ctx {:keys [value]}]\n  value)\n\n(defn inspect-after [ctx payload]\n  ((:notify ctx)\n   {:message (pr-str {:ctx-keys (->> (keys ctx) (sort-by str) vec)\n                     :runtime-keys (->> (keys (:runtime ctx)) (sort-by str) vec)\n                     :has-runtime-snapshot (contains? ctx :runtime-snapshot)\n                     :has-call-tool (contains? ctx :call-tool)})})\n  :ok)\n"
+                       :exports [{:type :tool
+                                  :name "echo"
+                                  :var 'grass.testpkg.hook.ctx/echo-tool
+                                  :description "Echo"
+                                  :input-schema {:type "object"}}
+                                 {:type :hook-handler
+                                  :name "inspect-after"
+                                  :hook-point :after-tool-execute
+                                  :var 'grass.testpkg.hook.ctx/inspect-after
+                                  :description "Inspect hook callback API"}]})]
+              (create-test-load! host-runtime "hook.ctx" files)
+              (is (= "ok"
+                     (runtime/tool-call host-runtime
+                                        {:tool-id "hook.ctx/echo"
+                                         :arguments {:value "ok"}})))
+              (is (= {:ctx-keys [:hook-point
+                                 :notify
+                                 :runtime
+                                 :runtime-inspect
+                                 :session]
+                      :runtime-keys [:preset
+                                     :runtime/id
+                                     :runtime/workspace-dir]
+                      :has-runtime-snapshot false
+                      :has-call-tool false}
+                     (-> host-runtime
+                         outbox-messages
+                         last
+                         edn/read-string)))))
 
 (deftest multiple-hook-handlers-run-in-name-order-across-packages
          (let [host-runtime (support/temp-runtime)

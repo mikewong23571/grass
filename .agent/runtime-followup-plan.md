@@ -18,10 +18,12 @@ This matters because the current system is intentionally loading and executing l
 - [x] (2026-03-29 16:11Z) Chose the implementation direction for the follow-up work: keep structured runtime events as the source of truth instead of adding a logging library, introduce explicit callback API constructors, and add a small constructor/assertion layer instead of a `clojure.spec.alpha` rollout.
 - [x] (2026-03-29 16:11Z) Wrote this ExecPlan.
 - [x] (2026-03-29 16:26Z) Reviewed the initial plan against existing tests and tightened three compatibility constraints: hooks must remain unable to re-enter tool dispatch through callback context, dispatch resolve failures keep their exception-first contract, and scheduler success-path event names remain unchanged.
-- [ ] Implement the boundary observability helper and migrate runtime boundary call sites to it.
-- [ ] Replace ad hoc callback context construction with explicit tool and hook API constructors, remove raw runtime escape hatches from package callbacks, and migrate affected tests and fixtures.
-- [ ] Add runtime-handle and runtime-state assertion helpers, wire them into create/restore/update flows, and cover failure cases with regression tests.
-- [ ] Run `clojure -M:test` and `clojure -M:lint`, then update this plan with outcomes and any deviations.
+- [x] (2026-03-29 16:46Z) Re-ran the baseline from the repository root: `clojure -M:test` passed and `clojure -M:lint` reported zero errors and zero warnings before any edits.
+- [x] (2026-03-29 16:46Z) Implemented `src/grass/runtime/lifecycle/observability.clj`, migrated dispatch, hooks, restore, heartbeat, and scheduler failure payloads to shared throwable summaries, added failure-summary regression tests, and fixed a scheduler shutdown race revealed by the new coverage.
+- [x] (2026-03-29 16:46Z) Implemented `src/grass/runtime/lifecycle/api.clj`, replaced ad hoc callback context construction in dispatch and hooks, removed raw runtime escape hatches from callback maps, and added tests proving the tool runtime view hides implementation keys and hook callbacks no longer receive `:runtime-snapshot` or `:call-tool`.
+- [x] (2026-03-29 16:46Z) Implemented `src/grass/runtime/lifecycle/contracts.clj`, wired runtime-handle and runtime-state assertions into runtime creation, state updates, restore completion, and callback API construction, and added regression tests for malformed restored state, malformed callback-boundary state, and invalid update results.
+- [x] (2026-03-29 16:46Z) Ran milestone-targeted validation during implementation and finished with green `clojure -M:test` and `clojure -M:lint` runs from the repository root. The full suite now passes with 74 tests and 303 assertions.
+- [x] (2026-03-30 00:38Z) Closed the remaining review follow-ups by restoring legacy snapshots that omit `:heartbeat`, adding direct async scheduler failure-summary coverage, and re-running `clojure -M:test` plus `clojure -M:lint`. The full suite now passes with 76 tests and 310 assertions.
 
 ## Surprises & Discoveries
 
@@ -47,6 +49,21 @@ This matters because the current system is intentionally loading and executing l
     `deps.edn` lists only `org.clojure/clojure` and `codex-sdk` under base deps.
     `rg -n "taoensso|tools\\.logging|println|prn|log/|log-" src test README.md` found `println` in `src/grass/grass.clj` and `src/grass/lint_runner.clj`, but no runtime logger library.
 
+- Observation: narrowing scheduler failure reporting exposed a pre-existing race where `heartbeat-loop-running?` could return false before the loop entry was actually closed, which left the heartbeat status observable as `:running` after the test thought shutdown had finished.
+  Evidence:
+    The first Milestone 1 targeted test run failed in `test/grass/control/scheduler_test.clj` with `expected: (= :stopped ...) actual: (not (= :stopped :running))`.
+    Treating any non-closed scheduler entry as still running resolved the race without changing success-path event names.
+
+- Observation: malformed restored heartbeat state could still blow up as a raw `ClassCastException` during normalization before the new contract layer got a chance to report a readable `ExceptionInfo`.
+  Evidence:
+    The first Milestone 3 targeted test run failed in `test/grass/runtime/persistence_test.clj` with `java.lang.ClassCastException` from `grass.runtime.state/normalize-heartbeat-state`.
+    Adding an explicit map check in `normalize-restored-heartbeat` restored the intended `:grass/invalid-runtime-state` error contract at path `[:heartbeat]`.
+
+- Observation: the stricter restore path still needed one explicit legacy-compatibility carveout for snapshots that predate persisted heartbeat metadata entirely.
+  Evidence:
+    Review identified that `normalize-restored-heartbeat` would reject missing `:heartbeat` as malformed even though omission is a plausible legacy shape.
+    Treating `nil` heartbeat data as `state/default-heartbeat-state` preserved the fail-fast behavior for malformed heartbeat values while allowing legacy snapshots with no heartbeat block to restore successfully.
+
 ## Decision Log
 
 - Decision: Do not add a logging library in this follow-up.
@@ -69,9 +86,23 @@ This matters because the current system is intentionally loading and executing l
   Rationale: Current tests already lock in dispatch resolve failures as exception-first behavior and scheduler success paths as `:heartbeat-loop-started` and `:heartbeat-loop-stopped` events. The follow-up should unify throwable payload shaping without adding duplicate success events or silently converting exception-only paths into event-only paths.
   Date/Author: 2026-03-29 / Codex
 
+- Decision: Consider any scheduler entry that has not been marked closed as still running for control-plane purposes.
+  Rationale: The previous implementation used transient worker fields (`:running?`, `:waiting?`, and the scheduled task handle) to answer `heartbeat-loop-running?`, which allowed a false negative in the narrow window between clearing those fields and recording the final stopped state. Keying the public predicate off the `:closed?` lifecycle flag preserves the intended operator view and removes test flakiness without changing the scheduler event contract.
+  Date/Author: 2026-03-29 / Codex
+
+- Decision: Guard restored heartbeat normalization with an explicit map check before merging defaults.
+  Rationale: The contract layer should fail malformed restore data with readable `ExceptionInfo`, not raw host-language type errors. A small local guard in `normalize-restored-heartbeat` catches the remaining early failure point before `merge` can throw a `ClassCastException`.
+  Date/Author: 2026-03-29 / Codex
+
+- Decision: Treat missing restored heartbeat data as a legacy-compatibility case and normalize it to the default heartbeat state.
+  Rationale: Missing `:heartbeat` is materially different from malformed heartbeat data. The former can come from older persisted layouts and should restore safely; the latter should still fail with `:grass/invalid-runtime-state`.
+  Date/Author: 2026-03-30 / Codex
+
 ## Outcomes & Retrospective
 
-This plan is still at the design stage. The outcome so far is a resolved implementation direction, not shipped behavior. The main lesson from the inspection is that the technical work itself is straightforward, but the repository's structural constraints and already-tested runtime contracts matter enough that the plan must encode both file placement and compatibility boundaries up front. When implementation begins, this section must be updated after each milestone with the actual shipped behavior, the tests that prove it, and any scope adjustments.
+The planned follow-up work is now fully shipped. `src/grass/runtime/lifecycle/observability.clj` centralizes throwable summaries and is used by dispatch, hooks, restore, heartbeat, and scheduler boundaries so failure payloads now share `:boundary`, `:class`, `:message`, and optional `:data` fields without adding a logger dependency. `src/grass/runtime/lifecycle/api.clj` now constructs the only supported callback maps, which means tool callbacks receive a read-only runtime view plus the supported helper functions, while hook callbacks no longer receive `:runtime-snapshot`, `:call-tool`, or the raw runtime handle. `src/grass/runtime/lifecycle/contracts.clj` now validates runtime handles and runtime state in create, update, restore, and callback-boundary flows, and malformed persisted state fails with readable `ExceptionInfo` that points at the bad path.
+
+The final proof is a green `clojure -M:test` run with 76 tests and 310 assertions and a green `clojure -M:lint` run from `/Users/mike/projs/main/grass`. The main lesson from implementation is that the architectural direction in the design phase was correct, but a few boundary cases only became obvious once the new tests existed: the scheduler had a small shutdown race, restore had one heartbeat-normalization path that could bypass the new contract layer, and legacy snapshots that omit heartbeat metadata needed an explicit compatibility path. Fixing those cases kept the final system aligned with the original purpose of explicit contracts, narrow package APIs, and event-first observability.
 
 ## Context and Orientation
 
@@ -250,3 +281,7 @@ Update `src/grass/runtime/lifecycle/dispatch.clj` to depend on `api.clj` and `ob
 Revision note (2026-03-29 16:11Z): created the initial ExecPlan for the remaining runtime follow-up scope so implementation can proceed without referring back to the completed remediation plan. The plan is explicit about the no-logger decision, the callback API narrowing, and the contract-layer approach because those were the remaining open design choices.
 
 Revision note (2026-03-29 16:26Z): refined the plan after review to align with already-tested behavior. The plan now preserves hook non-reentry, preserves dispatch's exception-first failure contract, and limits observability unification to shared failure summaries rather than changing success-path scheduler events.
+
+Revision note (2026-03-29 16:46Z): updated the ExecPlan after implementation to mark all milestones complete, record the scheduler shutdown race and restore heartbeat validation edge case discovered during testing, and capture the final green validation runs (`clojure -M:test`, `clojure -M:lint`) that prove the shipped behavior.
+
+Revision note (2026-03-30 00:38Z): updated the ExecPlan after post-implementation review to capture the legacy missing-heartbeat restore compatibility fix, the new direct async scheduler failure-summary coverage, and the refreshed full validation totals.

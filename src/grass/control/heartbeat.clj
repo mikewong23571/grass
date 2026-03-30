@@ -1,11 +1,11 @@
 (ns grass.control.heartbeat
-    (:require [clojure.edn :as edn]
-              [codex.app-server :as codex]
+    (:require [codex.app-server :as codex]
               [grass.execution.codex :as grass-codex]
               [grass.execution.tool-defs :as tool-defs]
               [grass.perception.prompt :as prompt]
               [grass.runtime :as runtime]
               [grass.runtime.lifecycle.hooks :as hooks]
+              [grass.runtime.lifecycle.observability :as observability]
               [grass.runtime.state :as state]))
 
 (def default-model "gpt-5.4")
@@ -36,21 +36,6 @@
                                               :tool-name (or (:tool-name call)
                                                              (:tool/name tool-entry))
                                               :arguments (:arguments call)})))))
-
-(defn- serializable-ex-data
-       [throwable]
-       (when-let [data (ex-data throwable)]
-                 (try
-                  (edn/read-string (pr-str data))
-                  (catch Throwable _
-                         {:unprintable-ex-data (str data)}))))
-
-(defn- exception-summary
-       [throwable]
-       (cond-> {:class (.getName (class throwable))
-                :message (or (.getMessage throwable) "heartbeat failed")}
-               (some? (ex-data throwable))
-               (assoc :data (serializable-ex-data throwable))))
 
 (defn- run-codex-turn!
        [{:keys [model client-info developer-instructions user-message dynamic-tools on-server-request]
@@ -133,8 +118,8 @@
                        :result (:result run-result)}))
             (catch Throwable t
                    (let [finished-at (state/now)
-                         message (or (.getMessage t) "heartbeat failed")
-                         failure (exception-summary t)
+                         failure (observability/throwable-summary t :heartbeat/run)
+                         message (:message failure)
                          failed-preset (or (:preset @prompt-model*)
                                            (:preset (runtime/runtime-snapshot runtime)))]
                         (state/record-heartbeat-failed!

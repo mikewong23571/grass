@@ -80,6 +80,40 @@
               (is (= (.getAbsolutePath snapshot-path)
                      (:file-path (ex-data error))))))
 
+(deftest create-runtime-rejects-malformed-restored-runtime-state
+         (let [workspace-dir (.toString
+                              (java.nio.file.Files/createTempDirectory
+                               "grass-persistence-bad-state-test"
+                               (make-array java.nio.file.attribute.FileAttribute 0)))
+               _ (runtime/create-runtime {:workspace-dir workspace-dir})
+               snapshot-path (persistence/snapshot-file workspace-dir)
+               persisted-snapshot (edn/read-string (slurp snapshot-path))
+               invalid-snapshot (assoc-in persisted-snapshot [:state :heartbeat] "not-a-map")
+               _ (spit snapshot-path (pr-str invalid-snapshot))
+               error (try
+                      (runtime/create-runtime {:workspace-dir workspace-dir})
+                      nil
+                      (catch clojure.lang.ExceptionInfo error
+                             error))]
+              (is (= :grass/invalid-runtime-state (:kind (ex-data error))))
+              (is (= [:heartbeat] (:path (ex-data error))))))
+
+(deftest create-runtime-restores-legacy-snapshots-that-omit-heartbeat
+         (let [workspace-dir (.toString
+                              (java.nio.file.Files/createTempDirectory
+                               "grass-persistence-missing-heartbeat-test"
+                               (make-array java.nio.file.attribute.FileAttribute 0)))
+               _ (runtime/create-runtime {:workspace-dir workspace-dir})
+               snapshot-path (persistence/snapshot-file workspace-dir)
+               persisted-snapshot (edn/read-string (slurp snapshot-path))
+               legacy-snapshot (update persisted-snapshot :state dissoc :heartbeat)
+               _ (spit snapshot-path (pr-str legacy-snapshot))
+               runtime-b (runtime/create-runtime {:workspace-dir workspace-dir})
+               snapshot-b (runtime/runtime-snapshot runtime-b)]
+              (is (= :idle (get-in snapshot-b [:heartbeat :status])))
+              (is (= 0 (get-in snapshot-b [:heartbeat :failure-count])))
+              (is (= nil (get-in snapshot-b [:heartbeat :next-run-at])))))
+
 (deftest notify-persists-outbox-before-calling-a-failing-sink
          (let [workspace-dir (.toString
                               (java.nio.file.Files/createTempDirectory
@@ -216,10 +250,27 @@
                           (get-in broken-package [:restore-failure :kind])))
                    (is (= :after-llm-response
                           (get-in broken-package [:restore-failure :hook-point])))
+                   (is (= :restore/package
+                          (get-in broken-package [:restore-failure :boundary])))
+                   (is (= "clojure.lang.ExceptionInfo"
+                          (get-in broken-package [:restore-failure :class])))
                    (is (= {:package "restore.hook"
                            :status :restore-failed
                            :version "0.1.0"
                            :restore-failure {:message "Unknown hook point: :after-llm-response"
+                                             :boundary :restore/package
+                                             :class "clojure.lang.ExceptionInfo"
+                                             :data {:kind :grass/unknown-hook-point
+                                                    :package "restore.hook"
+                                                    :hook-point :after-llm-response
+                                                    :known-hook-points [:after-tool-execute
+                                                                        :before-tool-execute
+                                                                        :heartbeat-failed
+                                                                        :heartbeat-finished
+                                                                        :heartbeat-start
+                                                                        :notification-arrive
+                                                                        :preset-switched
+                                                                        :tool-failed]}
                                              :phase :reload
                                              :kind :grass/unknown-hook-point
                                              :package "restore.hook"
@@ -236,7 +287,10 @@
                                 (:packages inspect-summary))))
                    (is (not (contains? (:hook-handler-registry snapshot-b) :after-llm-response)))
                    (is (= :package-restore-failed
-                          (:event/type (last (:events snapshot-b))))))))
+                          (:event/type (last (:events snapshot-b)))))
+                   (is (= :restore/package
+                          (get-in (last (:events snapshot-b))
+                                  [:event/payload :failure :boundary]))))))
 
 (deftest restore-blocks-dependents-of-failed-packages
          (let [workspace-dir (.toString

@@ -104,3 +104,48 @@
               (is (= 1 @sleeps))
               (is (true? (wait-until #(not (scheduler/heartbeat-loop-running? host-runtime)))))
               (is (= :idle (get-in (runtime/runtime-snapshot host-runtime) [:heartbeat :status])))))
+
+(deftest sync-heartbeat-loop-failures-record-a-structured-failure-summary
+         (let [host-runtime (support/temp-runtime)
+               error (try
+                      (scheduler/run-heartbeat-loop!
+                       host-runtime
+                       {:interval-ms 5
+                        :max-iterations 2
+                        :sleep-fn (fn [_ _] false)
+                        :run-turn (fn [_]
+                                      (throw (ex-info "loop boom" {:kind :test/loop-boom})))})
+                      nil
+                      (catch clojure.lang.ExceptionInfo error
+                             error))
+               stopped-event (last (:events (runtime/runtime-snapshot host-runtime)))]
+              (is (= "loop boom" (.getMessage error)))
+              (is (= :heartbeat-loop-stopped (:event/type stopped-event)))
+              (is (= {:iterations 0
+                      :reason :failed
+                      :failure {:boundary :scheduler/run
+                                :class "clojure.lang.ExceptionInfo"
+                                :message "loop boom"
+                                :data {:kind :test/loop-boom}}}
+                     (:event/payload stopped-event)))))
+
+(deftest async-heartbeat-loop-failures-record-a-structured-failure-summary
+         (let [host-runtime (support/temp-runtime)
+               started (scheduler/start-heartbeat-loop!
+                        host-runtime
+                        {:interval-ms 100000
+                         :run-turn (fn [_]
+                                       (throw (ex-info "async loop boom" {:kind :test/async-loop-boom})))})]
+              (is (:started started))
+              (is (true? (wait-until #(not (scheduler/heartbeat-loop-running? host-runtime)))))
+              (is (nil? @(:scheduler host-runtime)))
+              (is (= {:iterations 0
+                      :reason :failed
+                      :failure {:boundary :scheduler/run
+                                :class "clojure.lang.ExceptionInfo"
+                                :message "async loop boom"
+                                :data {:kind :test/async-loop-boom}}}
+                     (-> (runtime/runtime-snapshot host-runtime)
+                         :events
+                         last
+                         :event/payload)))))
